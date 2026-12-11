@@ -794,7 +794,7 @@
       "notFound": "Song not found, please try again",
       "verifySuccess": "Verification succeeded",
       "verifyFailed": "Verification failed, please try again",
-      "needLogin": "Please sign in to your NetEase account first",
+      "needLogin": "Please sign in to your NCM account first",
       "sameId": "Target ID is the same as the source song ID",
       "needVerify": "Please verify the target song ID first",
       "success": "Cloud song info matched successfully",
@@ -987,7 +987,7 @@
       "commit": "Commit",
       "date": "Date",
       "dependencies": {
-        "lyrics": "Apple Music-style lyrics display library",
+        "lyrics": "AM-style lyrics display library",
         "neteaseApi": "NCM API backup and enhancements"
       }
     },
@@ -2056,10 +2056,10 @@
       }
     },
     "qmAccount": {
-      "label": "QQ Music Account"
+      "label": "QM Account"
     },
     "kgAccount": {
-      "label": "Kugou Music Account"
+      "label": "KG Account"
     },
     "platformLogin": {
       "title": "Log in to {name} Account",
@@ -2264,6 +2264,7 @@
       "quit": "Quit application",
       "hide": "Minimize to tray"
     },
+    "saveFailed": "Settings could not be saved. Please try again.",
     "storageManager": {
       "label": "Data Management",
       "description": "Backup, restore, reset settings, or clear all data"
@@ -2288,17 +2289,15 @@
       "label": "Reset Settings",
       "description": "Restore all settings to defaults. Playlists and local library are not affected.",
       "button": "Reset",
-      "confirmTitle": "Reset settings?",
-      "confirmDesc": "All settings will be restored to their defaults. This cannot be undone.",
-      "done": "Settings have been reset"
+      "confirmTitle": "Reset settings and relaunch?",
+      "confirmDesc": "System settings, interface preferences and theme will be restored to their defaults, and the app will relaunch."
     },
     "resetAll": {
       "label": "Clear All Data",
       "description": "Wipe all playlists, sign-in state and caches, then reset settings",
       "button": "Clear",
-      "confirmTitle": "Clear all data?",
-      "confirmDesc": "All playlists, sign-in state and caches will be wiped and settings reset. This cannot be undone.",
-      "done": "All data has been cleared"
+      "confirmTitle": "Clear all data and relaunch?",
+      "confirmDesc": "All playlists, sign-in state and caches will be wiped, settings will be reset, and the app will relaunch. This cannot be undone."
     },
     "pluginImport": {
       "label": "Import Plugins"
@@ -2670,7 +2669,8 @@
   },
   "folder": {
     "label": "Folders",
-    "totalFolders": "{count} folders"
+    "totalFolders": "{count} folders",
+    "resizeTree": "Resize folder tree"
   },
   "stats": {
     "label": "Stats",

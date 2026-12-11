@@ -21,7 +21,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock("@main/database/sessions", () => api);
 vi.mock("@main/store", () => ({ store: { get: () => false } }));
-vi.mock("@main/utils/logger", () => ({ neteaseLog: { info: vi.fn() } }));
+vi.mock("@main/utils/logger", () => ({ neteaseLog: { info: vi.fn(), warn: vi.fn() } }));
 vi.mock("./core/request", () => ({ createRequest: vi.fn() }));
 vi.mock("./core/xeapi", () => ({ resetXeapiKey: vi.fn() }));
 vi.mock("./core/webClient", () => ({ resetWebClientSession: vi.fn() }));
@@ -50,6 +50,7 @@ vi.mock("./modules", () => ({
 }));
 
 import { callNetease, clearNeteaseCookies, setNeteaseCookies } from "./index";
+import { NeteaseRequestError } from "./core/response";
 
 const response = (code: number, cookie: string[] = []) => ({
   status: 200,
@@ -217,10 +218,11 @@ describe("平台主进程缓存与会话", () => {
       }),
     );
     const pending = callNetease("login_refresh");
+    const canceled = expect(pending).rejects.toThrow("平台会话已变更");
 
     clearNeteaseCookies();
     finish(response(200, ["MUSIC_U=old-session; Path=/"]));
-    await pending;
+    await canceled;
 
     expect(api.saveSessionCookies).not.toHaveBeenCalled();
     expect(api.clearSessionCookies).toHaveBeenCalledWith("netease");
@@ -234,11 +236,12 @@ describe("平台主进程缓存与会话", () => {
       }),
     );
     const pending = callNetease("search", { keywords: "test" });
+    const canceled = expect(pending).rejects.toThrow("平台会话已变更");
     await vi.waitFor(() => expect(api.search).toHaveBeenCalledTimes(1));
 
     setNeteaseCookies({ MUSIC_U: "new-session" });
     finish(response(200));
-    await pending;
+    await canceled;
     await callNetease("search", { keywords: "test" });
 
     expect(api.search).toHaveBeenCalledTimes(2);
@@ -378,5 +381,39 @@ describe("平台主进程缓存与会话", () => {
     });
     expect((await oldWrite).status).toBe(409);
     expect(api.mv_sub).toHaveBeenCalledTimes(1);
+  });
+
+  it("切换账号后旧收藏的登录失败变为普通取消", async () => {
+    let fail!: (error: unknown) => void;
+    api.playlist_subscribe.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const pending = callNetease("playlist_subscribe", { id: 1 });
+    const canceled = expect(pending).rejects.toThrow("平台会话已变更，请求已取消");
+    await vi.waitFor(() => expect(api.playlist_subscribe).toHaveBeenCalledTimes(1));
+
+    setNeteaseCookies({ MUSIC_U: "new-session" });
+    fail(new NeteaseRequestError({ status: 301, body: { code: 301 }, cookie: [] }));
+
+    await canceled;
+  });
+
+  it("同一账号续期后保留已经发出的读取结果", async () => {
+    let finish!: (value: ReturnType<typeof response>) => void;
+    api.search.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = callNetease("search", { keywords: "test" });
+    await vi.waitFor(() => expect(api.search).toHaveBeenCalledTimes(1));
+    api.login_refresh.mockResolvedValueOnce(response(200, ["MUSIC_U=renewed-session; Path=/"]));
+
+    await callNetease("login_refresh");
+    finish(response(200));
+
+    await expect(pending).resolves.toMatchObject({ status: 200 });
   });
 });

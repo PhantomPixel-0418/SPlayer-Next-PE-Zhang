@@ -16,6 +16,7 @@ import {
   fetchUserLevel,
   fetchUserPlaylists,
   toggleLikeSong,
+  type NeteaseUserPlaylist,
 } from "@/apis/user/netease";
 import {
   fetchPlaylist,
@@ -64,7 +65,7 @@ interface LikedSongIdsCache {
 
 interface PlaylistsCache {
   userId: number;
-  playlists: Playlist[];
+  playlists: NeteaseUserPlaylist[];
   cachedAt: number;
 }
 
@@ -96,6 +97,7 @@ export const useUserStore = defineStore(
     let lastRefreshAttemptAt = 0;
     let statusRequestId = 0;
     let contentRequestId = 0;
+    let playlistRequestId = 0;
     let accountVersion = 0;
     /** 登录会话已被替换但内容尚未按新账号重建，此时在途红心请求需要远端校正 */
     let sessionReplaced = false;
@@ -118,7 +120,7 @@ export const useUserStore = defineStore(
     /** 是否已登录 */
     const isLoggedIn = computed(() => profile.value !== null);
     /** 全部歌单 */
-    const playlists = shallowRef<Playlist[]>([]);
+    const playlists = shallowRef<NeteaseUserPlaylist[]>([]);
     /** 红心歌曲 id 集合 */
     const likedSongIds = shallowRef<Set<string>>(new Set());
     /** 收藏专辑 */
@@ -154,20 +156,21 @@ export const useUserStore = defineStore(
     let cloudAbort: AbortController | null = null;
 
     /** 「我喜欢的音乐」歌单 id */
-    const likedPlaylistId = computed<string | null>(() => playlists.value[0]?.id ?? null);
+    const likedPlaylistId = computed<string | null>(() => createdPlaylists.value[0]?.id ?? null);
 
-    /** 自建歌单 */
-    const createdPlaylists = computed<Playlist[]>(() => {
-      const n = subcount.value.createdPlaylistCount || 0;
-      if (n <= 0) return playlists.value.slice(0, 1);
-      return playlists.value.slice(0, n);
+    /** 新数据按每张歌单归类，旧缓存仍按自建歌单数划分 */
+    const playlistGroups = computed(() => {
+      const created: Playlist[] = [];
+      const subscribed: Playlist[] = [];
+      const createdCount = Math.max(1, subcount.value.createdPlaylistCount);
+      for (const [index, playlist] of playlists.value.entries()) {
+        const group = (playlist.subscribed ?? index >= createdCount) ? subscribed : created;
+        group.push(playlist);
+      }
+      return { created, subscribed };
     });
-
-    /** 收藏歌单 */
-    const subscribedPlaylists = computed<Playlist[]>(() => {
-      const n = subcount.value.createdPlaylistCount || 0;
-      return playlists.value.slice(n > 0 ? n : 1);
-    });
+    const createdPlaylists = computed(() => playlistGroups.value.created);
+    const subscribedPlaylists = computed(() => playlistGroups.value.subscribed);
 
     /** 是否红心 */
     const isLiked = (trackId: string): boolean => likedSongIds.value.has(trackId);
@@ -578,25 +581,39 @@ export const useUserStore = defineStore(
       }
     };
 
-    /**
-     * 拉取并应用用户歌单
-     * @param uid - 用户 ID
-     */
-    const fetchAndApplyPlaylists = async (uid: number): Promise<void> => {
-      const requestId = contentRequestId;
-      const sub = await fetchSubcount();
-      if (requestId !== contentRequestId || profile.value?.userId !== uid) return;
-      subcount.value = sub;
-      const total = (sub.createdPlaylistCount || 0) + (sub.subPlaylistCount || 0) || 50;
-      const list = await fetchUserPlaylists(uid, total);
-      if (requestId !== contentRequestId || profile.value?.userId !== uid) return;
-      playlists.value = list;
+    /** 持久化同一账号的完整歌单快照 */
+    const persistPlaylists = (uid: number): void => {
       const payload: PlaylistsCache = {
         userId: uid,
-        playlists: list,
+        playlists: playlists.value,
         cachedAt: Date.now(),
       };
       cacheDb.setItem(PLAYLISTS_CACHE_KEY, payload).catch(() => {});
+    };
+
+    /**
+     * 应用最新一次完整歌单读取
+     * @param uid - 用户 ID
+     * @returns 最新列表，过期请求返回 undefined
+     */
+    const fetchAndApplyPlaylists = async (
+      uid: number,
+    ): Promise<NeteaseUserPlaylist[] | undefined> => {
+      const requestId = ++playlistRequestId;
+      const version = accountVersion;
+      const [list, sub] = await Promise.all([
+        fetchUserPlaylists(uid),
+        fetchSubcount().catch((err: unknown) => {
+          console.warn("[user] fetchSubcount failed:", err);
+          return undefined;
+        }),
+      ]);
+      if (requestId !== playlistRequestId || version !== accountVersion) return;
+      if (profile.value?.userId !== uid) return;
+      if (sub) subcount.value = sub;
+      playlists.value = list;
+      persistPlaylists(uid);
+      return list;
     };
 
     /**
@@ -721,7 +738,7 @@ export const useUserStore = defineStore(
       }
     };
 
-    /** 重新获取歌单列表 */
+    /** 重新获取歌单列表，失败时保留已显示的数据 */
     const refreshPlaylists = async (): Promise<void> => {
       const uid = profile.value?.userId;
       if (!uid) return;
@@ -829,13 +846,35 @@ export const useUserStore = defineStore(
       await refreshPlaylists();
     };
 
-    /** 订阅 / 取消订阅他人歌单 */
+    /**
+     * 写入收藏并立即应用已确认的状态，超时后只回读服务端
+     * @param playlist - 歌单元数据
+     * @param subscribed - 目标收藏状态
+     */
     const togglePlaylistSubscribe = async (
-      playlistId: string,
-      subscribe: boolean,
+      playlist: Playlist & { id: string },
+      subscribed: boolean,
     ): Promise<void> => {
-      await subscribePlaylist(playlistId, subscribe);
-      await refreshPlaylists();
+      const uid = profile.value?.userId;
+      if (!uid) throw new Error("请先登录音乐平台");
+      const version = accountVersion;
+      try {
+        await subscribePlaylist(playlist.id, subscribed);
+      } catch (error) {
+        if (!(error instanceof NeteaseApiError) || error.status !== 502) throw error;
+        if (version !== accountVersion) throw error;
+        const list = await fetchAndApplyPlaylists(uid).catch(() => undefined);
+        if (!list || list.some((item) => item.id === playlist.id) !== subscribed) throw error;
+        return;
+      }
+      if (version !== accountVersion || profile.value?.userId !== uid)
+        throw new Error("平台账号已变更");
+      /** 在写入前发出的列表读取可能还带着旧收藏状态 */
+      playlistRequestId++;
+      const remaining = playlists.value.filter((item) => item.id !== playlist.id);
+      playlists.value = subscribed ? [...remaining, { ...playlist, subscribed }] : remaining;
+      subcount.value = { ...subcount.value, subPlaylistCount: subscribedPlaylists.value.length };
+      persistPlaylists(uid);
     };
 
     /** 收藏 / 取消收藏专辑 */

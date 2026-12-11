@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   phase: "idle",
   set: vi.fn(),
+  setAndFlush: vi.fn(),
+  get: vi.fn(),
   clear: vi.fn(),
   replaceAll: vi.fn(),
   sync: vi.fn(),
@@ -20,7 +22,14 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("@main/store", () => ({
-  store: { set: mocks.set, clear: mocks.clear, replaceAll: mocks.replaceAll },
+  store: {
+    set: mocks.set,
+    setAndFlush: mocks.setAndFlush,
+    get: mocks.get,
+    clear: mocks.clear,
+    replaceAll: mocks.replaceAll,
+    store: {},
+  },
 }));
 vi.mock("@main/services/localLyricRepo", () => ({ pruneLocalLyricRepos: vi.fn() }));
 vi.mock("@main/services/updater", () => ({
@@ -50,7 +59,7 @@ describe("更新配置入口", () => {
   });
 
   it.each([
-    ["config:set", [null, "update.channel", "stable"], "set"],
+    ["config:set", [null, "update.channel", "stable"], "setAndFlush"],
     ["config:reset", [], "clear"],
     ["config:replaceAll", [null, { update: { channel: "beta" } }], "replaceAll"],
   ] as const)("%s 写入后同步更新器，安装启动中拒绝改动", (channel, args, method) => {
@@ -70,7 +79,7 @@ describe("更新配置入口", () => {
     expect(() => mocks.handlers.get("config:set")!(null, "update.channel", "invalid")).toThrow(
       "无效的更新通道",
     );
-    expect(mocks.set).not.toHaveBeenCalled();
+    expect(mocks.setAndFlush).not.toHaveBeenCalled();
     expect(mocks.sync).not.toHaveBeenCalled();
   });
 });

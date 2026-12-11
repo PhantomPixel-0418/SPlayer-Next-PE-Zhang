@@ -18,6 +18,7 @@ import {
 import { cookieToJson } from "./core/cookie";
 import { getAnonymousToken, getDeviceId, setAnonymousToken, setDeviceId } from "./core/device";
 import { createRequest } from "./core/request";
+import type { NeteaseModule } from "./core/types";
 import { resetXeapiKey } from "./core/xeapi";
 import { resetWebClientSession } from "./core/webClient";
 import { modules } from "./modules";
@@ -151,6 +152,7 @@ let sessionVersion = 0;
 let sessionAccountId: number | null = null;
 /** 账号确认任务，按会话版本隔离，避免新会话等待旧会话的确认 */
 let accountConfirmTask: { version: number; promise: Promise<void> } | null = null;
+let accountController = new AbortController();
 let anonymousSessionPromise: Promise<void> | null = null;
 
 interface AccountPayload {
@@ -243,9 +245,22 @@ const loadSession = (): Record<string, string> => {
   return sessionCache;
 };
 
-const persistSession = (cookies: Record<string, string>): void => {
+/** 终止旧凭据的请求，网页会话也随账号切换 */
+const resetAccountRequests = (): void => {
+  accountController.abort(new Error("平台会话已变更，请求已取消"));
+  accountController = new AbortController();
+  resetWebClientSession();
+};
+
+/**
+ * 写入会话，账号更换时停止旧请求，日常续期保留同账号的在途读取
+ * @param cookies - 新的会话 Cookie
+ * @param replaceAccount - 凭据来自显式登录或登出
+ */
+const persistSession = (cookies: Record<string, string>, replaceAccount = true): void => {
   if (loadSession().MUSIC_U !== cookies.MUSIC_U) {
-    resetWebClientSession();
+    if (replaceAccount) resetAccountRequests();
+    else resetWebClientSession();
     /** 登录凭据已更换，旧账号身份立即失效，直到登录状态查询确认新账号 */
     sessionAccountId = null;
   }
@@ -273,8 +288,9 @@ export const mergeNeteaseCookies = (patch: Record<string, string>): void => {
   cacheClear();
 };
 
+/** 清空当前账号的本地会话 */
 export const clearNeteaseCookies = (): void => {
-  resetWebClientSession();
+  resetAccountRequests();
   sessionVersion++;
   sessionAccountId = null;
   sessionCache = {};
@@ -306,7 +322,12 @@ export const ensureNeteaseAnonymousSession = async (): Promise<void> => {
 
   anonymousSessionPromise = (async () => {
     const session = loadSession();
-    const result = await modules.register_anonimous({ cookie: { ...session } }, createRequest);
+    const { signal } = accountController;
+    const result = await modules.register_anonimous(
+      { cookie: { ...session } },
+      (uri, data, options) => createRequest(uri, data, { ...options, signal }),
+    );
+    signal.throwIfAborted();
     const body = result.body as { token?: unknown };
     const patch = parseSetCookie(result.cookie ?? []);
     const token = typeof body.token === "string" ? body.token : patch.MUSIC_A;
@@ -347,10 +368,10 @@ export const callNetease = async (
   }
   // 原始业务路径复用同一登录态与加密层，不接受完整 URL 或路径跳转
   const rawPath = /^\/api\/[a-zA-Z0-9_/-]+$/.test(name);
-  const fn = Object.hasOwn(modules, name)
+  const fn: NeteaseModule | undefined = Object.hasOwn(modules, name)
     ? modules[name]
     : rawPath
-      ? (query: Query) => {
+      ? (query, request) => {
           const {
             cookie: _cookie,
             crypto: _crypto,
@@ -365,7 +386,7 @@ export const callNetease = async (
           } = query;
           const options = createOption(query, "api");
           if (options.crypto === "api") options.domain = DOMAIN;
-          return createRequest(name, data, options);
+          return request(name, data, options);
         }
       : undefined;
   if (!fn) {
@@ -378,8 +399,10 @@ export const callNetease = async (
     name.startsWith("captcha") ||
     name === "logout" ||
     name === "register_anonimous";
+  const { signal } = accountController;
   if (!isSessionEndpoint && !SESSIONLESS.has(name) && callParams.cookie === undefined) {
     await ensureNeteaseAnonymousSession();
+    signal.throwIfAborted();
     /** 等待匿名会话期间凭据可能被替换，读取凭据前再次确认发起账号 */
     if (hasExpectedAccount && !(await ensureExpectedAccount(expectedUserId))) {
       return sessionConflict();
@@ -415,7 +438,14 @@ export const callNetease = async (
   }
 
   const requestSessionVersion = sessionVersion;
-  const res = await fn(query, createRequest);
+  const res = await fn(query, (uri, data, options) =>
+    createRequest(uri, data, { ...options, signal }),
+  ).catch((error: unknown) => {
+    signal.throwIfAborted();
+    if (session.MUSIC_U !== loadSession().MUSIC_U) throw new Error("平台凭据已更新，请重试");
+    throw error;
+  });
+  signal.throwIfAborted();
   /** 旧会话的响应不能覆盖登出或切换账号后的凭据与缓存 */
   if (requestSessionVersion !== sessionVersion) {
     return { status: res.status, body: res.body };
@@ -439,7 +469,8 @@ export const callNetease = async (
       patch.deviceId = getDeviceId();
     }
     if (Object.keys(patch).length) {
-      persistSession({ ...loadSession(), ...patch });
+      const replaceAccount = name === "logout" || (isSessionEndpoint && name !== "login_refresh");
+      persistSession({ ...loadSession(), ...patch }, replaceAccount);
       cacheClear();
     }
   }
