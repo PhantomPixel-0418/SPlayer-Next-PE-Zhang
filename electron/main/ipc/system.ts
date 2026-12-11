@@ -1,5 +1,6 @@
-import { app, clipboard, ClipboardItem, dialog, ipcMain, shell } from "electron";
-import { stat, writeFile } from "node:fs/promises";
+import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join, basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Track } from "@shared/types/player";
@@ -11,12 +12,64 @@ import { refreshTray } from "@main/services/tray";
 import { getThumbar } from "@main/services/thumbar";
 import { getMainWindow, focusMainWindow } from "@main/window";
 import { fetchBytes } from "@main/utils/fetchBytes";
-import { logsDir } from "@main/utils/paths";
+import { defaultCacheDir, isPortableMode, logsDir } from "@main/utils/paths";
 import { consumePendingOrpheusUrl } from "@main/services/orpheus";
 import { consumePendingAudioFiles } from "@main/services/externalFile";
 import { testNetworkProxy } from "@main/utils/proxy";
 import { store } from "@main/store";
 import { lookupDownloadedFile } from "@main/services/downloadManager";
+
+/**
+ * 只保留文件名的末段并清洗路径非法字符
+ * @param fileName - 用户或远端提供的文件名
+ * @returns 可安全拼接进目录的文件名
+ */
+const sanitizeFileName = (fileName: string): string =>
+  basename(fileName)
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .trim();
+
+/** 消息图片下载上限 10 MiB */
+const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
+/** 预览文件保留时间，给外部查看器留出读取窗口 */
+const IMAGE_PREVIEW_RETENTION_MS = 5 * 60_000;
+
+/**
+ * 获取图片预览目录
+ *
+ * 便携模式的数据可能位于共享目录，交给外部查看器的预览改用系统按用户隔离的临时目录，
+ * 避免其他本机账户读取私信图片。
+ * @returns 图片预览目录
+ */
+const getImagePreviewDir = (): string =>
+  isPortableMode
+    ? join(app.getPath("temp"), "SPlayer-Next", "image-preview")
+    : join(defaultCacheDir, "image-preview");
+
+/**
+ * 回收上次运行遗留的过期预览文件
+ * @param dir - 图片预览目录
+ */
+const cleanupImagePreviews = async (dir: string): Promise<void> => {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.startsWith("preview-")) continue;
+    const target = join(dir, entry);
+    try {
+      const info = await stat(target);
+      if (!info.isFile() || now - info.mtimeMs < IMAGE_PREVIEW_RETENTION_MS) continue;
+      await unlink(target);
+    } catch {
+      // 文件可能正被外部查看器占用或已删除，忽略即可
+    }
+  }
+};
 
 /**
  * 注册系统相关的 IPC 事件
@@ -111,12 +164,75 @@ export const registerSystemIpc = (): void => {
 
   // 把封面图 URL 拉成字节回渲染层
   // 用于 canvas 取色等需要绕过跨域 tainted 的场景；限定 image/* 响应
-  ipcMain.handle("system:fetchRemoteBytes", async (_event, url: string) => {
+  ipcMain.handle("system:fetchRemoteBytes", async (_event, url: string, maxBytes?: number) => {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       return { success: false, error: "无效的 URL" };
     }
-    const buf = await fetchBytes(url, { requireImage: true });
+    const limit =
+      typeof maxBytes === "number" && Number.isFinite(maxBytes)
+        ? Math.min(Math.max(Math.trunc(maxBytes), 1), MAX_REMOTE_IMAGE_BYTES)
+        : undefined;
+    const buf = await fetchBytes(url, {
+      requireImage: true,
+      ...(limit === undefined ? {} : { maxBytes: limit }),
+    });
     return { success: true, data: buf };
+  });
+
+  // 写入临时文件后交给系统图片查看器打开
+  ipcMain.handle("system:openImage", async (_event, data: ArrayBuffer, fileName: string) => {
+    try {
+      const sourceExt = extname(sanitizeFileName(fileName)).toLowerCase();
+      const extension = /^\.(?:jpe?g|png|webp|gif|bmp)$/.test(sourceExt) ? sourceExt : ".png";
+      const dir = getImagePreviewDir();
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      void cleanupImagePreviews(dir);
+      const target = join(dir, `preview-${randomUUID()}${extension}`);
+      await writeFile(target, Buffer.from(data), { mode: 0o600 });
+      const error = await shell.openPath(target);
+      setTimeout(() => {
+        void unlink(target).catch(() => undefined);
+      }, IMAGE_PREVIEW_RETENTION_MS);
+      return error ? { success: false, error } : { success: true };
+    } catch (error) {
+      systemLog.error("[system] openImage failed", error);
+      return { success: false, error: String(error) };
+    }
+  });
+
+  // 将图片写入系统剪贴板
+  ipcMain.handle("system:copyImage", async (_event, data: ArrayBuffer) => {
+    try {
+      const image = nativeImage.createFromBuffer(Buffer.from(data));
+      if (image.isEmpty()) return { success: false, error: "invalid image" };
+      const png = new Blob([new Uint8Array(image.toPNG())], { type: "image/png" });
+      await clipboard.write([new ClipboardItem({ "image/png": png })]);
+      return { success: true };
+    } catch (error) {
+      systemLog.error("[system] copyImage failed", error);
+      return { success: false, error: String(error) };
+    }
+  });
+
+  // 通过系统对话框另存图片
+  ipcMain.handle("system:saveFileAs", async (_event, data: ArrayBuffer, fileName: string) => {
+    try {
+      const safeName = sanitizeFileName(fileName);
+      if (!safeName || safeName === "." || safeName === "..") {
+        return { success: false, error: "invalid file name" };
+      }
+      const options = { defaultPath: join(app.getPath("pictures"), safeName) };
+      const win = getMainWindow();
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options);
+      if (result.canceled || !result.filePath) return { success: false, canceled: true };
+      await writeFile(result.filePath, Buffer.from(data));
+      return { success: true, path: result.filePath };
+    } catch (error) {
+      systemLog.error("[system] saveFileAs failed", error);
+      return { success: false, error: String(error) };
+    }
   });
 
   // 弹出保存对话框让用户选择位置，默认指向下载目录
@@ -130,9 +246,7 @@ export const registerSystemIpc = (): void => {
     ): Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }> => {
       try {
         // 只取末段并清洗非法字符
-        const safeName = basename(fileName)
-          .replace(/[\\/:*?"<>|]/g, " ")
-          .trim();
+        const safeName = sanitizeFileName(fileName);
         if (!safeName || safeName === "." || safeName === "..") {
           return { success: false, error: "invalid file name" };
         }

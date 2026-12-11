@@ -61,7 +61,16 @@ declare global {
           callback: (payload: { category?: string; highlight?: string }) => void,
         ) => () => void;
         listFonts: () => Promise<string[]>;
-        fetchRemoteBytes: (url: string) => Promise<IpcResponse<Buffer | null>>;
+        fetchRemoteBytes: (url: string, maxBytes?: number) => Promise<IpcResponse<Buffer | null>>;
+        openImage: (
+          data: ArrayBuffer,
+          fileName: string,
+        ) => Promise<{ success: boolean; error?: string }>;
+        copyImage: (data: ArrayBuffer) => Promise<{ success: boolean; error?: string }>;
+        saveFileAs: (
+          data: ArrayBuffer,
+          fileName: string,
+        ) => Promise<{ success: boolean; canceled?: boolean; path?: string; error?: string }>;
         saveFile: (
           data: ArrayBuffer,
           fileName: string,

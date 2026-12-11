@@ -8,18 +8,31 @@ const props = withDefaults(
     items: DropdownMenuItem[];
     /** 对齐方式 */
     alignOffset?: number;
+    /** 菜单打开和关闭时保留触发元素的焦点 */
+    preserveFocus?: boolean;
+    /** 是否禁用菜单，仅渲染触发内容 */
+    disabled?: boolean;
   }>(),
   {
     alignOffset: 0,
+    preserveFocus: false,
+    disabled: false,
   },
 );
 
 /** 选择菜单项事件 */
 const emit = defineEmits<{
   select: [key: string];
+  closed: [];
 }>();
 
 const { zIndex, onOpenChange } = usePopupZIndex();
+const keyboardOpen = ref(false);
+
+/** 区分键盘与鼠标触发的菜单，键盘打开时允许菜单接管焦点 */
+const handleTriggerContextMenu = (event: MouseEvent): void => {
+  keyboardOpen.value = event.button !== 2;
+};
 
 /** 显示的项 */
 const visibleItems = computed(() =>
@@ -39,6 +52,24 @@ const handleSelect = (item: DropdownMenuItem): void => {
   emit("select", item.key);
 };
 
+/**
+ * 保留文本输入框焦点，避免右键菜单清除可见选区
+ * @param event - 菜单自动聚焦事件
+ */
+const handleOpenAutoFocus = (event: Event): void => {
+  if (props.preserveFocus && !keyboardOpen.value) event.preventDefault();
+};
+
+/**
+ * 阻止菜单关闭时覆盖文本选区
+ * @param event - 菜单自动聚焦事件
+ */
+const handleCloseAutoFocus = (event: Event): void => {
+  if (props.preserveFocus && !keyboardOpen.value) event.preventDefault();
+  keyboardOpen.value = false;
+  emit("closed");
+};
+
 /** 内容区域样式 */
 const contentClass =
   "min-w-32 max-w-52 rounded-lg bg-surface-bright shadow-lg p-1 text-sm data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out";
@@ -49,8 +80,11 @@ const menuItemClass =
 </script>
 
 <template>
-  <ContextMenuRoot @update:open="onOpenChange">
-    <ContextMenuTrigger as="div" class="contents">
+  <div v-if="disabled" class="contents">
+    <slot />
+  </div>
+  <ContextMenuRoot v-else @update:open="onOpenChange">
+    <ContextMenuTrigger as="div" class="contents" @contextmenu="handleTriggerContextMenu">
       <slot />
     </ContextMenuTrigger>
 
@@ -61,6 +95,8 @@ const menuItemClass =
         :collision-padding="12"
         :style="{ zIndex }"
         :class="contentClass"
+        @open-auto-focus="handleOpenAutoFocus"
+        @close-auto-focus="handleCloseAutoFocus"
       >
         <slot name="header" />
         <SDivider v-if="$slots.header" class="mx-1.5 my-0.5" />
