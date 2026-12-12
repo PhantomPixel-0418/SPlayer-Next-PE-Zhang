@@ -24,7 +24,6 @@ const close = (): void => {
   dialogOpen.value = false;
 };
 const searchQuery = ref("");
-const recognitionOpen = ref(false);
 
 const trimmedQuery = computed(() => searchQuery.value.trim());
 
@@ -238,19 +237,7 @@ watch(dialogOpen, (open) => {
         {{ t("nav.searchPlaceholder") }}
       </span>
     </div>
-    <SButton
-      class="app-no-drag shrink-0"
-      variant="tertiary"
-      circle
-      :size="40"
-      :icon-size="20"
-      @click="recognitionOpen = true"
-    >
-      <template #icon><IconLucideAudioWaveform /></template>
-    </SButton>
   </div>
-  <!-- 听歌识曲 -->
-  <RecognitionDialog v-model:open="recognitionOpen" />
   <!-- 搜索 -->
   <SDialog
     v-model:open="dialogOpen"

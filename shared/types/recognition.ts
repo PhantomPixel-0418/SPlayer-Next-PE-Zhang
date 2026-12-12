@@ -28,8 +28,13 @@ export interface RecognitionCandidate {
   artists: string[];
   album?: string;
   cover?: string;
-  /** 在音频片段中的起始时间（秒） */
-  startTime?: number;
+  /** 命中的音频片段在候选歌曲中的起始位置（毫秒）；接口未给出时为 null */
+  startTime?: number | null;
+  /**
+   * 结果产生时推算的候选歌曲播放位置（毫秒）
+   * 未识别出位置时为 null
+   */
+  positionAtResult?: number | null;
 }
 
 /** 识别错误 */

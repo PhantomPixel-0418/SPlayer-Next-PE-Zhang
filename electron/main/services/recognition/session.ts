@@ -1,15 +1,19 @@
 /**
  * 听歌识曲会话：持有原生采集会话，驱动 采集 → 指纹 → 匹配 → 结果 的状态机，
  * 并通过 recognition:event 广播进度
+ *
+ * 原生采集按 3 秒分块回传累计 PCM，每次尝试提交从采集开始到当前分块的完整片段，
+ * 这样 3 秒没有结果时还能继续用 6/9/12/15 秒音频匹配
  */
 
+import { randomBytes } from "node:crypto";
 import { systemPreferences } from "electron";
 import { loadNativeModule } from "@main/utils/nativeLoader";
 import { broadcast } from "@main/utils/broadcast";
 import { getPlayer } from "@main/services/engine";
 import { recognitionLog } from "@main/utils/logger";
 import type { JsCaptureEvent } from "@splayer/audio-capture";
-import { matchAudio } from "./match";
+import { matchAudio, type MatchedSong } from "./match";
 import { fingerprintPcm, isAfpAvailable } from "./fingerprint";
 import type {
   RecognitionCandidate,
@@ -21,9 +25,14 @@ import type {
 type AudioCaptureModule = typeof import("@splayer/audio-capture");
 type CaptureSessionInstance = InstanceType<AudioCaptureModule["AudioCaptureSession"]>;
 
+/** 单次匹配提交的音频长度（秒）；shazam_v2 按 3 秒帧校验指纹 */
+const ATTEMPT_DURATION_SECONDS = 3;
+const ATTEMPT_SAMPLES = ATTEMPT_DURATION_SECONDS * 8000;
+/** 单次识别的最大采集时长（毫秒） */
+const MAX_DURATION_MS = 16_000;
 /** 静音判定阈值（8 kHz 单声道 RMS） */
 const SILENCE_RMS_THRESHOLD = 0.005;
-/** 匹配窗口：3 秒窗口、1 秒步长滑动，8 秒样本最多 6 个窗口 */
+/** 匹配窗口：3 秒窗口、1 秒步长滑动，供渲染进程麦克风路径使用 */
 const WINDOW_SAMPLES = 3 * 8000;
 const STEP_SAMPLES = 1 * 8000;
 
@@ -38,6 +47,8 @@ const getAudioCapture = (): AudioCaptureModule | null => {
 
 /** 当前原生采集会话 */
 let activeSession: CaptureSessionInstance | null = null;
+/** 当前渐进式识别状态 */
+let activeProgressive: ProgressiveSession | null = null;
 /** 采集系统声音前是否正在播放，结束后恢复 */
 let wasPlaying = false;
 /** 会话令牌：start / submit / cancel 时递增，指纹与匹配步骤据此识别取消 */
@@ -99,6 +110,7 @@ const normalizeLevel = (pcm: Float32Array): Float32Array => {
 /** 结束会话并恢复播放 */
 const finishSession = (): void => {
   activeSession = null;
+  activeProgressive = null;
   if (wasPlaying) {
     wasPlaying = false;
     getPlayer()
@@ -111,6 +123,249 @@ const emitError = (code: RecognitionErrorCode, message: string): void => {
   recognitionLog.warn(`识别失败 [${code}]: ${message}`);
   emit({ phase: "error", error: { code, message } });
   finishSession();
+};
+
+/** 接口返回的 startTime 单位为毫秒，仅接受有限非负数 */
+const normalizeStartTime = (value?: number | null): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null;
+
+/** 把接口候选映射为共享候选结构 */
+const mapCandidates = (
+  songs: { song: MatchedSong; startTime?: number | null }[],
+  positionAtResult: (item: { song: MatchedSong; startTime?: number | null }) => number | null,
+): RecognitionCandidate[] =>
+  songs.map((item) => {
+    const startTime = normalizeStartTime(item.startTime);
+    return {
+      songId: String(item.song.id),
+      title: item.song.name,
+      artists: (item.song.artists ?? []).map((artist) => artist.name),
+      album: item.song.album?.name,
+      cover: item.song.album?.picUrl,
+      startTime,
+      positionAtResult: positionAtResult(item),
+    };
+  });
+
+/** 渐进式识别状态 */
+interface ProgressiveSession {
+  token: number;
+  inst: CaptureSessionInstance;
+  /** 累计 PCM（8 kHz 单声道） */
+  samples: Float32Array;
+  /** 已累计样本数 */
+  length: number;
+  /** 最大可累计样本数 */
+  maxSamples: number;
+  /** 下一次提交的累计样本边界 */
+  nextAttemptAt: number;
+  /** 本次识别的 sessionId */
+  sessionId: string;
+  /** 采集开始时的 performance.now */
+  startedAt: number;
+  /** 待执行的匹配尝试 */
+  pending: { end: number; times: number }[];
+  /** 当前是否正在执行尝试 */
+  draining: boolean;
+  /** 已成功完成的尝试数 */
+  successfulAttempts: number;
+  /** 因静音跳过的尝试数 */
+  silentAttempts: number;
+  /** 最近一次网络错误 */
+  lastError: "network" | null;
+  /** 采集是否已结束 */
+  ended: boolean;
+  /** 是否收到过分块 */
+  gotChunk: boolean;
+  /** 是否已产出结果或错误 */
+  finished: boolean;
+}
+
+/**
+ * 创建渐进式识别状态
+ * @param token - 会话令牌
+ * @param inst - 原生采集实例
+ * @param durationMs - 最大采集时长
+ */
+const createProgressiveSession = (
+  token: number,
+  inst: CaptureSessionInstance,
+  durationMs: number,
+): ProgressiveSession => ({
+  token,
+  inst,
+  samples: new Float32Array((durationMs / 1000) * 8000),
+  length: 0,
+  maxSamples: (durationMs / 1000) * 8000,
+  nextAttemptAt: ATTEMPT_SAMPLES,
+  sessionId: randomBytes(8).toString("hex"),
+  startedAt: performance.now(),
+  pending: [],
+  draining: false,
+  successfulAttempts: 0,
+  silentAttempts: 0,
+  lastError: null,
+  ended: false,
+  gotChunk: false,
+  finished: false,
+});
+
+/**
+ * 把原生 chunk 事件里的 PCM 追加到累计缓冲
+ * @param state - 渐进式识别状态
+ * @param data - 8 kHz f32 LE 原始字节
+ */
+const appendPcm = (state: ProgressiveSession, data: Buffer): void => {
+  const pcm = new Float32Array(data.buffer, data.byteOffset, data.length / 4);
+  const remaining = state.maxSamples - state.length;
+  if (remaining <= 0) return;
+  const count = Math.min(pcm.length, remaining);
+  state.samples.set(pcm.subarray(0, count), state.length);
+  state.length += count;
+};
+
+/**
+ * 按累计样本数安排 3/6/9/12/15 秒的匹配尝试
+ * @param state - 渐进式识别状态
+ */
+const scheduleAttempts = (state: ProgressiveSession): void => {
+  while (state.nextAttemptAt <= state.length && state.nextAttemptAt <= state.maxSamples) {
+    state.pending.push({
+      end: state.nextAttemptAt,
+      times: state.nextAttemptAt / ATTEMPT_SAMPLES,
+    });
+    state.nextAttemptAt += ATTEMPT_SAMPLES;
+  }
+  void drainAttempts(state);
+};
+
+/**
+ * 执行一次累计片段匹配
+ * @param state - 渐进式识别状态
+ * @param attempt - 累计样本边界与尝试次数
+ */
+const runAttempt = async (
+  state: ProgressiveSession,
+  attempt: { end: number; times: number },
+): Promise<void> => {
+  if (state.token !== sessionToken || state.finished) return;
+  const pcm = normalizeLevel(state.samples.slice(0, attempt.end));
+  if (rms(pcm) < SILENCE_RMS_THRESHOLD) {
+    state.silentAttempts++;
+    return;
+  }
+  emit({ phase: "fingerprinting" });
+  const fingerprint = await fingerprintPcm(pcm);
+  if (state.token !== sessionToken || state.finished) return;
+  if (!fingerprint.ok) {
+    state.finished = true;
+    emitError(
+      fingerprint.error === "afp-unavailable" ? "afp-unavailable" : "unknown",
+      fingerprint.error,
+    );
+    return;
+  }
+  emit({ phase: "matching" });
+  const match = await matchAudio(
+    fingerprint.fingerprint,
+    attempt.end / 8000,
+    attempt.times,
+    state.sessionId,
+  );
+  if (state.token !== sessionToken || state.finished) return;
+  if (!match.ok) {
+    state.lastError = match.code;
+    return;
+  }
+  state.successfulAttempts++;
+  if (match.songs.length === 0) return;
+
+  const elapsedMs = Math.max(0, performance.now() - state.startedAt);
+  const candidates = mapCandidates(match.songs, (item) => {
+    const startTime = normalizeStartTime(item.startTime);
+    return startTime === null ? null : startTime + elapsedMs;
+  });
+  state.finished = true;
+  recognitionLog.info(`识别完成，候选 ${candidates.length} 个，累计 ${attempt.end / 8000} 秒`);
+  emit({ phase: "done", candidates });
+  state.inst.cancel();
+  finishSession();
+};
+
+/**
+ * 串行执行待处理的匹配尝试
+ * @param state - 渐进式识别状态
+ */
+const drainAttempts = async (state: ProgressiveSession): Promise<void> => {
+  if (state.draining) return;
+  state.draining = true;
+  try {
+    while (state.pending.length > 0 && !state.finished && state.token === sessionToken) {
+      const attempt = state.pending.shift();
+      if (!attempt) break;
+      await runAttempt(state, attempt);
+    }
+  } finally {
+    state.draining = false;
+  }
+  if (state.ended && !state.finished && state.token === sessionToken) {
+    finalizeProgressive(state);
+  }
+};
+
+/**
+ * 采集结束后收敛结果：有过成功尝试但无候选即为空结果，否则按最后的失败原因报错
+ * @param state - 渐进式识别状态
+ */
+const finalizeProgressive = (state: ProgressiveSession): void => {
+  if (state.finished) return;
+  state.finished = true;
+  if (state.successfulAttempts > 0) {
+    recognitionLog.info("识别完成，没有匹配到歌曲");
+    emit({ phase: "done", candidates: [] });
+    finishSession();
+    return;
+  }
+  if (state.lastError === "network") {
+    emitError("network", "音频匹配服务不可用");
+    return;
+  }
+  emitError("silent-input", "没有采集到有效声音，请检查音频输出");
+};
+
+/**
+ * 处理原生渐进式采集事件
+ * @param state - 渐进式识别状态
+ * @param event - 原生事件
+ */
+const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent): void => {
+  if (state.finished || state.token !== sessionToken) return;
+  switch (event.eventType) {
+    case "level":
+      emit({ phase: "capturing", level: event.level ?? 0 });
+      return;
+    case "chunk":
+      if (event.data) {
+        state.gotChunk = true;
+        appendPcm(state, event.data);
+        scheduleAttempts(state);
+      }
+      return;
+    case "error":
+      state.finished = true;
+      emitError(mapErrorCode(event.errorCode), event.error ?? "未知采集错误");
+      return;
+    case "done":
+      state.ended = true;
+      if (!state.gotChunk && event.data) {
+        appendPcm(state, event.data);
+        scheduleAttempts(state);
+      }
+      if (!state.draining) finalizeProgressive(state);
+      return;
+    default:
+      return;
+  }
 };
 
 /**
@@ -146,12 +401,22 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
     }
     wasPlaying = getPlayer().getStatus().state === "playing";
     if (wasPlaying) getPlayer().pause();
+    const durationMs = Math.min(
+      MAX_DURATION_MS,
+      Math.max(ATTEMPT_DURATION_SECONDS * 1000, Math.round(config.durationMs)),
+    );
+    const state = createProgressiveSession(token, inst, durationMs);
     activeSession = inst;
+    activeProgressive = state;
     emit({ phase: "capturing" });
     inst.start(
-      { source: config.source, durationMs: config.durationMs },
+      {
+        source: config.source,
+        durationMs,
+        chunkMs: ATTEMPT_DURATION_SECONDS * 1000,
+      },
       (event: JsCaptureEvent) => {
-        if (token === sessionToken) void handleCaptureEvent(event);
+        if (token === sessionToken) handleProgressiveEvent(state, event);
       },
     );
   } catch (error) {
@@ -159,81 +424,6 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
       emitError("capture-failed", error instanceof Error ? error.message : String(error));
     }
   }
-};
-
-/** 处理原生采集事件 */
-const handleCaptureEvent = async (event: JsCaptureEvent): Promise<void> => {
-  if (event.eventType === "level") {
-    emit({ phase: "capturing", level: event.level ?? 0 });
-    return;
-  }
-  if (event.eventType === "error") {
-    emitError(mapErrorCode(event.errorCode), event.error ?? "未知采集错误");
-    return;
-  }
-  // done
-  if (!event.data) {
-    // 取消或异常结束，无数据
-    finishSession();
-    return;
-  }
-  const pcm = new Float32Array(event.data.buffer, event.data.byteOffset, event.data.length / 4);
-  void recognizePcm(pcm);
-};
-
-/**
- * 识别一段 8 kHz 单声道 PCM：按 3 秒窗口 / 1 秒步长滑动，顺序匹配，首个有候选的窗口即停止
- * 供原生采集 done 事件与渲染进程麦克风提交共用
- * @param pcm - 8 kHz 单声道样本
- */
-const recognizePcm = async (pcm: Float32Array): Promise<void> => {
-  const token = sessionToken;
-  const normalized = normalizeLevel(pcm);
-  if (rms(normalized) < SILENCE_RMS_THRESHOLD) {
-    emitError("silent-input", "没有采集到声音，请检查音频输出");
-    return;
-  }
-  emit({ phase: "fingerprinting" });
-  const windows: Array<{ start: number; pcm: Float32Array }> = [];
-  for (let start = 0; start + WINDOW_SAMPLES <= normalized.length; start += STEP_SAMPLES) {
-    windows.push({ start, pcm: normalized.subarray(start, start + WINDOW_SAMPLES) });
-  }
-  if (windows.length === 0) {
-    windows.push({ start: 0, pcm: normalized });
-  }
-  let candidates: RecognitionCandidate[] = [];
-  for (const window of windows) {
-    if (token !== sessionToken) return;
-    const fingerprint = await fingerprintPcm(window.pcm);
-    if (token !== sessionToken) return;
-    if (!fingerprint.ok) {
-      emitError(
-        fingerprint.error === "afp-unavailable" ? "afp-unavailable" : "unknown",
-        fingerprint.error,
-      );
-      return;
-    }
-    emit({ phase: "matching" });
-    const match = await matchAudio(fingerprint.fingerprint, WINDOW_SAMPLES / 8000);
-    if (token !== sessionToken) return;
-    if (!match.ok) {
-      emitError("network", "音频匹配服务不可用");
-      return;
-    }
-    if (match.songs.length === 0) continue;
-    candidates = match.songs.map((item) => ({
-      songId: String(item.song.id),
-      title: item.song.name,
-      artists: (item.song.artists ?? []).map((artist) => artist.name),
-      album: item.song.album?.name,
-      cover: item.song.album?.picUrl,
-      startTime: (item.startTime ?? 0) + window.start / 8000,
-    }));
-    break;
-  }
-  recognitionLog.info(`识别完成，候选 ${candidates.length} 个`);
-  emit({ phase: "done", candidates });
-  finishSession();
 };
 
 /**
@@ -251,7 +441,65 @@ export const submitPcm = (pcm: Float32Array): void => {
   }
   sessionToken++;
   emit({ phase: "capturing" });
-  void recognizePcm(pcm);
+  void recognizePcm(pcm, sessionToken);
+};
+
+/**
+ * 识别一段 8 kHz 单声道 PCM：按 3 秒窗口 / 1 秒步长滑动，顺序匹配，首个有候选的窗口即停止
+ * 供渲染进程麦克风提交使用
+ * @param pcm - 8 kHz 单声道样本
+ * @param token - 会话令牌
+ */
+const recognizePcm = async (pcm: Float32Array, token: number): Promise<void> => {
+  const normalized = normalizeLevel(pcm);
+  if (rms(normalized) < SILENCE_RMS_THRESHOLD) {
+    emitError("silent-input", "没有采集到声音，请检查音频输出");
+    return;
+  }
+  emit({ phase: "fingerprinting" });
+  const windows: Array<{ start: number; pcm: Float32Array }> = [];
+  for (let start = 0; start + WINDOW_SAMPLES <= normalized.length; start += STEP_SAMPLES) {
+    windows.push({ start, pcm: normalized.subarray(start, start + WINDOW_SAMPLES) });
+  }
+  if (windows.length === 0) {
+    windows.push({ start: 0, pcm: normalized });
+  }
+  const sessionId = randomBytes(8).toString("hex");
+  let candidates: RecognitionCandidate[] = [];
+  for (const [index, window] of windows.entries()) {
+    if (token !== sessionToken) return;
+    const fingerprint = await fingerprintPcm(window.pcm);
+    if (token !== sessionToken) return;
+    if (!fingerprint.ok) {
+      emitError(
+        fingerprint.error === "afp-unavailable" ? "afp-unavailable" : "unknown",
+        fingerprint.error,
+      );
+      return;
+    }
+    emit({ phase: "matching" });
+    const match = await matchAudio(
+      fingerprint.fingerprint,
+      window.pcm.length / 8000,
+      index + 1,
+      sessionId,
+    );
+    if (token !== sessionToken) return;
+    if (!match.ok) {
+      emitError("network", "音频匹配服务不可用");
+      return;
+    }
+    if (match.songs.length === 0) continue;
+    const elapsedMs = (window.start + window.pcm.length) / 8;
+    candidates = mapCandidates(match.songs, (item) => {
+      const startTime = normalizeStartTime(item.startTime);
+      return startTime === null ? null : startTime + elapsedMs - window.start / 8;
+    });
+    break;
+  }
+  recognitionLog.info(`识别完成，候选 ${candidates.length} 个`);
+  emit({ phase: "done", candidates });
+  finishSession();
 };
 
 /**
@@ -259,6 +507,7 @@ export const submitPcm = (pcm: Float32Array): void => {
  */
 export const cancelRecognition = (): void => {
   sessionToken++;
+  if (activeProgressive) activeProgressive.finished = true;
   activeSession?.cancel();
   finishSession();
 };

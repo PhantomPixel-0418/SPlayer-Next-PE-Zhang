@@ -62,7 +62,10 @@ it("等待麦克风授权时切换为系统声音，迟到的授权不会打开�
   permission.resolve(true);
   await pending;
   expect(mocks.permission).toHaveBeenCalledExactlyOnceWith("microphone");
-  expect(mocks.start).toHaveBeenCalledExactlyOnceWith(system, expect.any(Function));
+  expect(mocks.start).toHaveBeenCalledExactlyOnceWith(
+    { ...system, chunkMs: 3000 },
+    expect.any(Function),
+  );
 });
 
 it("上次采集的结束或错误回调不会结束新会话", async () => {
