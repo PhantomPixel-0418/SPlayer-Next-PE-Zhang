@@ -11,7 +11,7 @@ import * as player from "@/core/player";
 const { t } = useI18n();
 const recognition = useAudioRecognitionStore();
 const media = useMediaStore();
-const { phase, failure, error, elapsedMs, results, isActive } = storeToRefs(recognition);
+const { phase, failure, error, elapsedMs, results, isActive, source } = storeToRefs(recognition);
 const locallyControlledResultId = ref<string | null>(null);
 const contextTrack = shallowRef<Track>();
 
@@ -27,7 +27,7 @@ const statusText = computed(() => {
     const key = failure.value || "capture";
     return t(`audioRecognition.error.${key}`);
   }
-  return t("audioRecognition.hint");
+  return t(`recognition.hint.${source.value}`);
 });
 
 /** 播放识曲候选 */
@@ -176,6 +176,14 @@ onBeforeUnmount(() => {
         >
           {{ error }}
         </p>
+
+        <div v-if="!isActive" class="mt-4 flex items-center gap-3">
+          <span class="text-xs text-on-surface-variant/60">{{ t("recognition.sourceLabel") }}</span>
+          <SRadioGroup v-model:value="source" size="small" class="flex gap-4">
+            <SRadio value="system" :label="t('recognition.source.system')" />
+            <SRadio value="microphone" :label="t('recognition.source.microphone')" />
+          </SRadioGroup>
+        </div>
 
         <SButton v-if="isActive" class="mt-5" variant="secondary" round @click="recognition.stop()">
           <template #icon><IconLucideSquare /></template>

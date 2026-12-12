@@ -243,13 +243,13 @@
   },
   "audioRecognition": {
     "title": "Identify Music",
-    "subtitle": "Identify songs and background music currently playing on your computer",
-    "hint": "Identify music playing on this computer",
+    "subtitle": "Identify sounds playing on your computer or music in the room",
+    "hint": "Choose an audio source to start identifying",
     "scope": "Listens for up to 16 seconds and stops as soon as a match is found",
-    "requesting": "Preparing system audio…",
-    "listening": "Listening to system audio ({seconds}s remaining)",
+    "requesting": "Preparing audio…",
+    "listening": "Listening and identifying ({seconds}s remaining)",
     "matching": "Matching the recording…",
-    "empty": "No music was identified. Make sure audio is playing and try again",
+    "empty": "No music was identified. Make sure the sound is clear and try again",
     "start": "Start Identifying",
     "stop": "Stop",
     "retry": "Try Again",
@@ -260,10 +260,10 @@
     "lyricLoading": "Loading synced lyrics…",
     "play": "Play this song",
     "error": {
-      "unsupported": "System-audio identification is currently available on Windows only",
-      "permission": "System-audio capture permission was not granted",
-      "noAudio": "No capturable system audio was detected",
-      "capture": "System-audio capture failed. Please try again",
+      "unsupported": "Audio capture is not supported on this platform",
+      "permission": "Audio capture permission was not granted",
+      "noAudio": "No capturable audio was detected",
+      "capture": "Audio capture failed. Please try again",
       "fingerprint": "Audio fingerprint generation failed. Please try again",
       "network": "The identification service could not be reached. Check your connection"
     }
