@@ -97,6 +97,7 @@ let lastFrame = 0;
 let frames = 0;
 let sampleStart = 0;
 let lastMs = 0;
+const visibility = useDocumentVisibility();
 
 const tick = (now: number): void => {
   if (lastFrame) lastMs = now - lastFrame;
@@ -118,6 +119,29 @@ const tick = (now: number): void => {
   }
   rafId = requestAnimationFrame(tick);
 };
+
+/** 启动采样循环，恢复可见时重置采样窗口避免把隐藏时长计入帧率 */
+const startSampling = (): void => {
+  if (rafId) return;
+  lastFrame = 0;
+  frames = 0;
+  sampleStart = performance.now();
+  rafId = requestAnimationFrame(tick);
+};
+
+/** 停止采样循环并释放 RAF */
+const stopSampling = (): void => {
+  if (!rafId) return;
+  cancelAnimationFrame(rafId);
+  rafId = 0;
+  lastFrame = 0;
+  frames = 0;
+};
+
+watch(visibility, (value) => {
+  if (value === "visible") startSampling();
+  else stopSampling();
+});
 
 const pushSample = (k: MetricKind, value: number): void => {
   const m = metrics[k];
@@ -168,13 +192,10 @@ const onPointerUp = (event: PointerEvent): void => {
 
 onMounted(() => {
   if (canvas.value) ctx = canvas.value.getContext("2d");
-  sampleStart = performance.now();
-  rafId = requestAnimationFrame(tick);
+  if (visibility.value === "visible") startSampling();
 });
 
-onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId);
-});
+onBeforeUnmount(stopSampling);
 </script>
 
 <template>
