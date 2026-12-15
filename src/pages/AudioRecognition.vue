@@ -54,6 +54,11 @@ const { items: contextMenuItems, handleSelect: onContextMenu } = useTrackMenu(co
   onDownload: (track, quality) => void enqueueDownload(track, { quality }),
 });
 
+/** 从结果卡片快捷操作添加到歌单 */
+const addResultToPlaylist = (track: Track): void => {
+  openPicker([track]);
+};
+
 /** 阻止在识曲结果卡片外呼出上一首歌曲的菜单 */
 const onResultsContextMenu = (event: MouseEvent): void => {
   const target = event.target as HTMLElement | null;
@@ -66,9 +71,11 @@ watch(results, () => {
   locallyControlledResultId.value = null;
 });
 
-onMounted(() => {
-  if (phase.value === "idle" && results.value.length === 0) void recognition.start();
-});
+/** 回到音频来源选项界面 */
+const showOptions = (): void => {
+  recognition.stop();
+  recognition.results = [];
+};
 
 onBeforeUnmount(() => {
   if (isActive.value) recognition.stop();
@@ -84,7 +91,7 @@ onBeforeUnmount(() => {
           {{ t("audioRecognition.subtitle") }}
         </p>
       </div>
-      <SButton v-if="results.length > 0" variant="secondary" round @click="recognition.start()">
+      <SButton v-if="results.length > 0" variant="secondary" round @click="showOptions">
         <template #icon><IconLucideRefreshCw /></template>
         {{ t("audioRecognition.again") }}
       </SButton>
@@ -149,6 +156,7 @@ onBeforeUnmount(() => {
                   media.track?.source === result.track.source && media.track.id === result.track.id
                 "
                 @play="playResult(result)"
+                @add-to-playlist="addResultToPlaylist"
               />
             </div>
           </div>

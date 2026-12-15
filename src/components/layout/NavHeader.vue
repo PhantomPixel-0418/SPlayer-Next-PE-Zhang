@@ -41,9 +41,12 @@ const messageDrawerBottom = computed(() => {
   return settings.appearance.layoutMode === "floating" ? "116px" : "92px";
 });
 
-/** 打开听歌识曲页并按需启动识别 */
+/** 打开听歌识曲页，空闲时回到选项界面而不立即开始识别 */
 const openAudioRecognition = (): void => {
-  if (!audioRecognition.isActive) void audioRecognition.start();
+  if (!audioRecognition.isActive) {
+    audioRecognition.stop();
+    audioRecognition.results = [];
+  }
   if (route.name !== "audio-recognition") void router.push({ name: "audio-recognition" });
 };
 

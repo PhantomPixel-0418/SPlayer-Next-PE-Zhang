@@ -267,7 +267,9 @@
       "fingerprint": "Audio fingerprint generation failed. Please try again",
       "network": "The identification service could not be reached. Check your connection"
     },
-    "noLyric": "No lyrics"
+    "noLyric": "No lyrics",
+    "favorite": "Like",
+    "unfavorite": "Unlike"
   },
   "recognition": {
     "title": "Music Recognition",

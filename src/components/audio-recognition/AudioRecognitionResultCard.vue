@@ -19,7 +19,9 @@ import {
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
 import { openExternal } from "@/utils/url";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
-import { navigateToAlbum, navigateToArtist } from "@/utils/navigate";
+import { useFavorite } from "@/composables/useFavorite";
+import { useDownload } from "@/composables/useDownload";
+import { navigateToAlbum, navigateToArtist, navigateToVideo } from "@/utils/navigate";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import { getCurrentTime as getPlayerCurrentTime } from "@/services/playback";
@@ -32,11 +34,15 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   play: [];
+  addToPlaylist: [track: AudioRecognitionResult["track"]];
 }>();
 
 const { t } = useI18n();
+const router = useRouter();
 const settings = useSettingsStore();
 const status = useStatusStore();
+const fav = useFavorite();
+const { enqueue: enqueueDownload } = useDownload();
 const lyricRef = ref<InstanceType<typeof Lyrics>>();
 const lyricInitialTime = ref(0);
 const lyricLines = shallowRef<LyricLine[]>([]);
@@ -225,17 +231,50 @@ const lyricPlaying = computed(
     lyricActive.value &&
     (props.controlled ? status.isPlaying : props.result.positionAtResult !== null),
 );
+/** 识曲结果卡宽度有限，自适应字号按全屏比例的 75% 缩放 */
+const ADAPTIVE_LYRIC_FONT_SCALE = 0.75;
 const lyricFontSize = computed(() =>
   settings.lyric.adaptiveFontSize
-    ? `calc(${settings.lyric.fontSize} / 1080 * 100vh)`
+    ? `calc(${settings.lyric.fontSize} / 1080 * 100vh * ${ADAPTIVE_LYRIC_FONT_SCALE})`
     : `${settings.lyric.fontSize}px`,
 );
 const lyricSubFontSize = computed(() => {
   if (settings.lyric.translationFontSizeFollowMain) return "max(0.5em, 12px)";
   return settings.lyric.adaptiveFontSize
-    ? `max(12px, calc(${settings.lyric.translationFontSize} / 1080 * 100vh))`
+    ? `max(12px, calc(${settings.lyric.translationFontSize} / 1080 * 100vh * ${ADAPTIVE_LYRIC_FONT_SCALE}))`
     : `${settings.lyric.translationFontSize}px`;
 });
+const track = computed(() => props.result.track);
+const canAddToPlaylist = computed(
+  () => track.value.source === "local" || track.value.source === "netease",
+);
+const canDownload = computed(
+  () =>
+    track.value.source !== "local" &&
+    track.value.source !== "plugin" &&
+    settings.system.download.enabled,
+);
+const canWatchMv = computed(() => !!track.value.mv && track.value.mv !== "0");
+const favoriteTitle = computed(() =>
+  t(fav.isLiked(track.value) ? "audioRecognition.unfavorite" : "audioRecognition.favorite"),
+);
+const addToPlaylistTitle = computed(() =>
+  t("collection.addTo", { type: t("collection.playlist") }),
+);
+
+/** 按歌名跳转同名搜索 */
+const searchSame = (): void => {
+  const current = track.value;
+  void router.push({
+    path: "/search",
+    query: {
+      q: current.title,
+      ...(current.source === "plugin"
+        ? { plugin: current.plugin?.pluginId, source: current.plugin?.source }
+        : {}),
+    },
+  });
+};
 
 /** 获取候选歌词当前的非响应式时间，超出歌曲总时长时按总时长封顶 */
 const getTimelineCurrentTime = (): number | null => {
@@ -448,7 +487,7 @@ const goAlbum = (): void => {
     </div>
 
     <div
-      class="relative mx-4 mb-4 mt-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-on-surface/[0.035]"
+      class="relative mx-4 mb-1 mt-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-on-surface/[0.035]"
     >
       <div
         v-if="lyricLoading"
@@ -515,6 +554,73 @@ const goAlbum = (): void => {
       >
         {{ currentTimeText }}
       </span>
+    </div>
+
+    <div class="mx-4 mb-3 mt-1 flex shrink-0 items-center justify-evenly gap-0.5">
+      <SButton
+        variant="text"
+        circle
+        :size="28"
+        :icon-size="16"
+        :title="favoriteTitle"
+        :aria-label="favoriteTitle"
+        :disabled="!fav.isSupported(track)"
+        @click="fav.toggle(track)"
+      >
+        <template #icon>
+          <SIconSwap :active="fav.isLiked(track)">
+            <template #on><IconMaterialSymbolsFavoriteRounded /></template>
+            <template #off><IconMaterialSymbolsFavoriteOutlineRounded /></template>
+          </SIconSwap>
+        </template>
+      </SButton>
+      <SButton
+        v-if="canAddToPlaylist"
+        variant="text"
+        circle
+        :size="28"
+        :icon-size="16"
+        :title="addToPlaylistTitle"
+        :aria-label="addToPlaylistTitle"
+        @click="emit('addToPlaylist', track)"
+      >
+        <template #icon><IconLucideListPlus /></template>
+      </SButton>
+      <SButton
+        v-if="canDownload"
+        variant="text"
+        circle
+        :size="28"
+        :icon-size="16"
+        :title="t('songList.context.download')"
+        :aria-label="t('songList.context.download')"
+        @click="enqueueDownload(track)"
+      >
+        <template #icon><IconLucideDownload /></template>
+      </SButton>
+      <SButton
+        variant="text"
+        circle
+        :size="28"
+        :icon-size="16"
+        :title="t('songList.context.searchSame')"
+        :aria-label="t('songList.context.searchSame')"
+        @click="searchSame"
+      >
+        <template #icon><IconLucideSearch /></template>
+      </SButton>
+      <SButton
+        v-if="canWatchMv"
+        variant="text"
+        circle
+        :size="28"
+        :icon-size="16"
+        :title="t('songList.context.watchMv')"
+        :aria-label="t('songList.context.watchMv')"
+        @click="navigateToVideo(track.mv)"
+      >
+        <template #icon><IconLucideClapperboard /></template>
+      </SButton>
     </div>
   </article>
 </template>

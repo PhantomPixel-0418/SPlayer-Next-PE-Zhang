@@ -267,7 +267,9 @@
       "fingerprint": "音频指纹生成失败，请稍后重试",
       "network": "识曲服务请求失败，请检查网络后重试"
     },
-    "noLyric": "暂无歌词"
+    "noLyric": "暂无歌词",
+    "favorite": "收藏",
+    "unfavorite": "取消收藏"
   },
   "recognition": {
     "title": "听歌识曲",
