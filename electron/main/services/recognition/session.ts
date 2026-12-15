@@ -161,10 +161,8 @@ interface ProgressiveSession {
   nextAttemptAt: number;
   /** 本次识别的 sessionId */
   sessionId: string;
-  /** 采集开始时的 performance.now */
-  startedAt: number;
   /** 待执行的匹配尝试 */
-  pending: { end: number; times: number }[];
+  pending: { end: number; times: number; capturedAt: number }[];
   /** 当前是否正在执行尝试 */
   draining: boolean;
   /** 已成功完成的尝试数 */
@@ -199,7 +197,6 @@ const createProgressiveSession = (
   maxSamples: (durationMs / 1000) * 8000,
   nextAttemptAt: ATTEMPT_SAMPLES,
   sessionId: randomBytes(8).toString("hex"),
-  startedAt: performance.now(),
   pending: [],
   draining: false,
   successfulAttempts: 0,
@@ -227,12 +224,16 @@ const appendPcm = (state: ProgressiveSession, data: Buffer): void => {
 /**
  * 按累计样本数安排 3/6/9/12/15 秒的匹配尝试
  * @param state - 渐进式识别状态
+ * @param arrivedAt - 触发本次调度的分块到达时间（墙钟毫秒）
  */
-const scheduleAttempts = (state: ProgressiveSession): void => {
+const scheduleAttempts = (state: ProgressiveSession, arrivedAt: number): void => {
   while (state.nextAttemptAt <= state.length && state.nextAttemptAt <= state.maxSamples) {
+    const end = state.nextAttemptAt;
     state.pending.push({
-      end: state.nextAttemptAt,
-      times: state.nextAttemptAt / ATTEMPT_SAMPLES,
+      end,
+      times: end / ATTEMPT_SAMPLES,
+      // 分块可能越过边界若干样本，按样本数回推边界被采集到的时刻
+      capturedAt: arrivedAt - Math.round((state.length - end) / 8),
     });
     state.nextAttemptAt += ATTEMPT_SAMPLES;
   }
@@ -246,7 +247,7 @@ const scheduleAttempts = (state: ProgressiveSession): void => {
  */
 const runAttempt = async (
   state: ProgressiveSession,
-  attempt: { end: number; times: number },
+  attempt: { end: number; times: number; capturedAt: number },
 ): Promise<void> => {
   if (state.token !== sessionToken || state.finished) return;
   const pcm = normalizeLevel(state.samples.slice(0, attempt.end));
@@ -280,10 +281,12 @@ const runAttempt = async (
   state.successfulAttempts++;
   if (match.songs.length === 0) return;
 
-  const elapsedMs = Math.max(0, performance.now() - state.startedAt);
+  // 以分块到达时刻锚定片段末尾，排除采集设备启动耗时；结果返回前歌曲仍在播放，需补上匹配期间的进度
+  const clipEndMs = Math.round(attempt.end / 8);
+  const elapsedSinceClipEnd = Math.max(0, Date.now() - attempt.capturedAt);
   const candidates = mapCandidates(match.songs, (item) => {
     const startTime = normalizeStartTime(item.startTime);
-    return startTime === null ? null : startTime + elapsedMs;
+    return startTime === null ? null : startTime + clipEndMs + elapsedSinceClipEnd;
   });
   state.finished = true;
   recognitionLog.info(`识别完成，候选 ${candidates.length} 个，累计 ${attempt.end / 8000} 秒`);
@@ -348,7 +351,7 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
       if (event.data) {
         state.gotChunk = true;
         appendPcm(state, event.data);
-        scheduleAttempts(state);
+        scheduleAttempts(state, Date.now());
       }
       return;
     case "error":
@@ -359,7 +362,7 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
       state.ended = true;
       if (!state.gotChunk && event.data) {
         appendPcm(state, event.data);
-        scheduleAttempts(state);
+        scheduleAttempts(state, Date.now());
       }
       if (!state.draining) finalizeProgressive(state);
       return;
@@ -441,7 +444,8 @@ export const submitPcm = (pcm: Float32Array): void => {
   }
   sessionToken++;
   emit({ phase: "capturing" });
-  void recognizePcm(pcm, sessionToken);
+  // 渲染进程在采集结束后立即提交，以接收时刻近似整段 PCM 的采集结束时刻
+  void recognizePcm(pcm, sessionToken, Date.now());
 };
 
 /**
@@ -449,8 +453,13 @@ export const submitPcm = (pcm: Float32Array): void => {
  * 供渲染进程麦克风提交使用
  * @param pcm - 8 kHz 单声道样本
  * @param token - 会话令牌
+ * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
  */
-const recognizePcm = async (pcm: Float32Array, token: number): Promise<void> => {
+const recognizePcm = async (
+  pcm: Float32Array,
+  token: number,
+  capturedAt: number,
+): Promise<void> => {
   const normalized = normalizeLevel(pcm);
   if (rms(normalized) < SILENCE_RMS_THRESHOLD) {
     emitError("silent-input", "没有采集到声音，请检查音频输出");
@@ -490,10 +499,13 @@ const recognizePcm = async (pcm: Float32Array, token: number): Promise<void> => 
       return;
     }
     if (match.songs.length === 0) continue;
-    const elapsedMs = (window.start + window.pcm.length) / 8;
+    // 结果返回时歌曲仍在播放：以窗口末尾的采集时刻为锚点补上之后的进度
+    const windowEndSample = window.start + window.pcm.length;
+    const windowEndAt = capturedAt - Math.round((pcm.length - windowEndSample) / 8);
+    const elapsedSinceWindowEnd = Math.max(0, Date.now() - windowEndAt);
     candidates = mapCandidates(match.songs, (item) => {
       const startTime = normalizeStartTime(item.startTime);
-      return startTime === null ? null : startTime + elapsedMs - window.start / 8;
+      return startTime === null ? null : startTime + window.pcm.length / 8 + elapsedSinceWindowEnd;
     });
     break;
   }

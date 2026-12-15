@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JsCaptureEvent } from "@splayer/audio-capture";
+import type { RecognitionEvent } from "@shared/types/recognition";
 import { cancelRecognition, startRecognition } from "./session";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +9,23 @@ const mocks = vi.hoisted(() => ({
   pause: vi.fn(),
   play: vi.fn(async () => {}),
   broadcast: vi.fn(),
+  fingerprintPcm: vi.fn<(pcm: Float32Array) => Promise<{ ok: true; fingerprint: string }>>(
+    async () => ({ ok: true, fingerprint: "fp" }),
+  ),
+  matchAudio: vi.fn<
+    (
+      fingerprint: string,
+      durationSec: number,
+      times: number,
+      sessionId: string,
+    ) => Promise<{
+      ok: true;
+      songs: {
+        song: { id: number; name: string; artists: { name: string }[] };
+        startTime?: number;
+      }[];
+    }>
+  >(),
 }));
 vi.mock("electron", () => ({ systemPreferences: { askForMediaAccess: mocks.permission } }));
 vi.mock("@main/utils/nativeLoader", () => ({
@@ -19,7 +37,9 @@ vi.mock("@main/utils/nativeLoader", () => ({
     },
   }),
 }));
-vi.mock("@main/utils/logger", () => ({ recognitionLog: { warn: vi.fn() } }));
+vi.mock("@main/utils/logger", () => ({
+  recognitionLog: { warn: vi.fn(), info: vi.fn() },
+}));
 vi.mock("@main/utils/broadcast", () => ({ broadcast: mocks.broadcast }));
 vi.mock("@main/services/engine", () => ({
   getPlayer: () => ({
@@ -28,17 +48,38 @@ vi.mock("@main/services/engine", () => ({
     play: mocks.play,
   }),
 }));
-vi.mock("./fingerprint", () => ({ isAfpAvailable: () => true }));
-vi.mock("./match", () => ({}));
+vi.mock("./fingerprint", () => ({
+  isAfpAvailable: () => true,
+  fingerprintPcm: mocks.fingerprintPcm,
+}));
+vi.mock("./match", () => ({ matchAudio: mocks.matchAudio }));
 
 const microphone = { source: "microphone", durationMs: 8000 } as const;
 const system = { source: "system", durationMs: 8000 } as const;
+
+/** 生成指定样本数的非静音 8 kHz PCM 分块 */
+const pcmChunk = (samples: number): Buffer =>
+  Buffer.from(new Float32Array(samples).fill(0.1).buffer);
+
+/** 冲掉指纹与匹配的异步微任务 */
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+/** 取出广播的 done 事件 */
+const doneEvent = (): RecognitionEvent => {
+  const call = mocks.broadcast.mock.calls.find(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  return call![1] as RecognitionEvent;
+};
 
 beforeEach(() => {
   vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
 });
 afterEach(() => {
   cancelRecognition();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -79,4 +120,45 @@ it("上次采集的结束或错误回调不会结束新会话", async () => {
   oldEvent({ eventType: "done" });
   expect(mocks.broadcast).not.toHaveBeenCalled();
   expect(mocks.play).not.toHaveBeenCalled();
+});
+
+it("识别位置以分块到达时刻锚定，不计入采集设备启动耗时", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const startWall = 1_000_000;
+  vi.setSystemTime(startWall);
+  mocks.matchAudio.mockResolvedValueOnce({
+    ok: true,
+    songs: [{ song: { id: 7, name: "歌曲", artists: [{ name: "歌手" }] }, startTime: 50_000 }],
+  });
+  await startRecognition({ source: "system", durationMs: 16_000 });
+  const onEvent = mocks.start.mock.calls[0]![1];
+  // 采集设备启动耗时 300ms 后才收到第一个 3 秒分块
+  vi.setSystemTime(startWall + 300 + 3000);
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(50_000 + 3000);
+});
+
+it("匹配期间歌曲继续播放的进度计入识别位置，并修正分块越过边界的偏移", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const startWall = 2_000_000;
+  vi.setSystemTime(startWall);
+  const pendingMatch = Promise.withResolvers<Awaited<ReturnType<typeof mocks.matchAudio>>>();
+  mocks.matchAudio.mockReturnValueOnce(pendingMatch.promise);
+  await startRecognition({ source: "system", durationMs: 16_000 });
+  const onEvent = mocks.start.mock.calls[0]![1];
+  // 分块越过 3 秒边界 20ms 后才到达
+  const arrivedAt = startWall + 300 + 3000;
+  vi.setSystemTime(arrivedAt);
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000 + 160) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledOnce();
+  // 匹配耗时 500ms 后返回
+  vi.setSystemTime(arrivedAt + 500);
+  pendingMatch.resolve({
+    ok: true,
+    songs: [{ song: { id: 8, name: "歌曲", artists: [] }, startTime: 40_000 }],
+  });
+  await flushMicrotasks();
+  expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(40_000 + 3000 + 500 + 20);
 });

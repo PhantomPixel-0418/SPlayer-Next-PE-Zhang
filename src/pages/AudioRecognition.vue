@@ -3,6 +3,7 @@ import type { Track } from "@shared/types/player";
 import AudioRecognitionResultCard from "@/components/audio-recognition/AudioRecognitionResultCard.vue";
 import { useAudioRecognitionStore, type AudioRecognitionResult } from "@/stores/audioRecognition";
 import { useMediaStore } from "@/stores/media";
+import { useFloatingPlayerBar } from "@/composables/useFloatingPlayerBar";
 import { useDownload } from "@/composables/useDownload";
 import { usePlaylistPicker } from "@/composables/usePlaylistPicker";
 import { useTrackMenu } from "@/composables/useTrackMenu";
@@ -11,6 +12,7 @@ import * as player from "@/core/player";
 const { t } = useI18n();
 const recognition = useAudioRecognitionStore();
 const media = useMediaStore();
+const { isFloatingBar, PLAYER_BAR_GAP } = useFloatingPlayerBar();
 const { phase, failure, error, elapsedMs, results, isActive, source } = storeToRefs(recognition);
 const locallyControlledResultId = ref<string | null>(null);
 const contextTrack = shallowRef<Track>();
@@ -115,17 +117,29 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-          <div class="space-y-3">
+        <div class="min-h-0 flex-1 overflow-y-auto px-6">
+          <div
+            class="grid items-stretch gap-3"
+            :class="
+              results.length >= 3
+                ? 'grid-cols-3'
+                : results.length === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1'
+            "
+            :style="{
+              height: isFloatingBar ? `calc(100% - ${PLAYER_BAR_GAP}px)` : 'calc(100% - 24px)',
+            }"
+          >
             <div
-              v-for="(result, index) in results"
+              v-for="result in results"
               :key="result.track.id"
+              class="h-full min-w-0"
               data-audio-recognition-result
               @contextmenu="contextTrack = result.track"
             >
               <AudioRecognitionResultCard
                 :result="result"
-                :index="index"
                 :controlled="
                   locallyControlledResultId === result.track.id &&
                   media.track?.source === result.track.source &&
@@ -142,7 +156,11 @@ onBeforeUnmount(() => {
       </SContextMenu>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1 items-center justify-center px-6 pb-16">
+    <div
+      v-else
+      class="flex min-h-0 flex-1 items-center justify-center px-6"
+      :style="{ paddingBottom: isFloatingBar ? PLAYER_BAR_GAP : 64 }"
+    >
       <div class="flex max-w-md flex-col items-center text-center">
         <div class="relative flex size-72 items-center justify-center" aria-hidden="true">
           <span
