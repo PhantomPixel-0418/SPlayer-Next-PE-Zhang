@@ -266,7 +266,8 @@
       "capture": "Audio capture failed. Please try again",
       "fingerprint": "Audio fingerprint generation failed. Please try again",
       "network": "The identification service could not be reached. Check your connection"
-    }
+    },
+    "noLyric": "No lyrics"
   },
   "recognition": {
     "title": "Music Recognition",

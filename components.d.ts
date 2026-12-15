@@ -22,7 +22,6 @@ declare module 'vue' {
     AppleSlider: typeof import('./src/components/player/FullPlayer/layouts/apple/AppleSlider.vue')['default']
     AppleThumb: typeof import('./src/components/player/FullPlayer/layouts/apple/AppleThumb.vue')['default']
     AudioInfoDialog: typeof import('./src/components/modals/AudioInfoDialog.vue')['default']
-    AudioRecognitionLyricText: typeof import('./src/components/audio-recognition/AudioRecognitionLyricText.vue')['default']
     AudioRecognitionResultCard: typeof import('./src/components/audio-recognition/AudioRecognitionResultCard.vue')['default']
     AutoCloseDialog: typeof import('./src/components/modals/AutoCloseDialog.vue')['default']
     AutoMixComponents: typeof import('./src/components/settings/custom/AutoMixComponents.vue')['default']

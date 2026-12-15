@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import type { LyricLine } from "@shared/types/lyrics";
+import type { LyricLine } from "lyric-kit";
 import type { AudioRecognitionResult } from "@/stores/audioRecognition";
-import {
-  defaultKeywords,
-  defaultRegexes,
-  pickLatestStartedIndex,
-  stripLyricMetadata,
-} from "lyric-kit";
-import AudioRecognitionLyricText from "./AudioRecognitionLyricText.vue";
-import { requestPlatformLyric } from "@/services/lyric/request";
+import { isPlatform } from "@shared/types/platform";
+import Lyrics from "@/components/player/Lyrics/index.vue";
 import { parseLyricForDisplay } from "@/services/lyric/displayParse";
+import { buildLyricEnhancementRequest } from "@/services/lyric/enhancement";
+import {
+  isBetterFormat,
+  isPluginLyricPreferred,
+  resolveLocalExternalLyrics,
+  resolveOnlineByPreference,
+  resolvePluginLyric,
+  resolveStreamingByPreference,
+  resolveTTMLOverlay,
+  resolveUserLyric,
+  type ResolvedLyric,
+} from "@/services/lyric/resolve";
+import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
+import { openExternal } from "@/utils/url";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
 import { navigateToAlbum, navigateToArtist } from "@/utils/navigate";
 import { useSettingsStore } from "@/stores/settings";
@@ -29,106 +37,100 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const settings = useSettingsStore();
 const status = useStatusStore();
+const lyricRef = ref<InstanceType<typeof Lyrics>>();
+const lyricInitialTime = ref(0);
 const lyricLines = shallowRef<LyricLine[]>([]);
 const lyricLoading = ref(false);
-const timelineTime = ref<number | null>(null);
-const activeIndex = ref(-1);
 const currentTimeText = ref("");
 const cardRef = shallowRef<HTMLElement | null>(null);
 const cardInViewport = ref(false);
-const lyricPanelRef = shallowRef<HTMLElement | null>(null);
-const lyricPanelHeight = ref(0);
+const pageHidden = ref(false);
 let loadToken = 0;
 let timelineRafId = 0;
-let lastTimelinePollAt = 0;
-let lastAnchorRefreshAt = 0;
 let lastDisplayedSecond = -1;
-let lyricPanelObserver: ResizeObserver | null = null;
 
-const TIMELINE_POLL_INTERVAL_MS = 50;
-const ANCHOR_REFRESH_INTERVAL_MS = 1000;
-/** 歌词行纵向间距，模板定位与可见行数计算共用 */
-const LYRIC_LINE_SPACING_PX = 42;
-const MIN_VISIBLE_LYRIC_LINES = 3;
-
-const INSTRUMENTAL_PLACEHOLDERS = new Set([
-  "纯音乐请欣赏",
-  "此歌曲为没有填词的纯音乐请您欣赏",
-  "純音樂請欣賞",
-  "此歌曲為沒有填詞的純音樂請您欣賞",
-]);
-
-/** 获取歌词行的可见文本 */
-const lineText = (line: LyricLine): string =>
-  line.words
-    .map((word) => word.word)
-    .join("")
-    .trim();
-
-/** 判断网易云用于纯音乐的占位歌词 */
-const isInstrumentalPlaceholder = (text: string): boolean =>
-  INSTRUMENTAL_PLACEHOLDERS.has(text.replace(/[\s，,。.!！]/g, ""));
-
-/** 将配对过的背景歌词恢复到内容自身的时间轴 */
-const restoreContentTimeline = (line: LyricLine): LyricLine => {
-  const firstTimedWord = line.words.find((word) => word.endTime > word.startTime);
-  const lastTimedWord = line.words.findLast((word) => word.endTime > word.startTime);
-  if (!firstTimedWord || !lastTimedWord) return line;
-  if (line.startTime === firstTimedWord.startTime && line.endTime === lastTimedWord.endTime) {
-    return line;
-  }
-  return {
-    ...line,
-    startTime: firstTimedWord.startTime,
-    endTime: lastTimedWord.endTime,
+/** 解析识曲候选的最终歌词，与全屏播放共用来源偏好、插件与 TTML 升级流程 */
+const resolveRecognitionLyric = async (
+  track: AudioRecognitionResult["track"],
+  isCurrent: () => boolean,
+): Promise<ResolvedLyric | null> => {
+  /** 按格式优先级渐进展示候选，与全屏播放的抢占逻辑一致 */
+  const showCandidate = (lyric: ResolvedLyric): void => {
+    if (!isCurrent()) return;
+    const current = activeLyric.value;
+    if (current && !isBetterFormat(lyric.source.format, current.source.format)) return;
+    if (current === lyric) return;
+    activeLyric.value = lyric;
+    void processLyric(lyric);
   };
+  const userLyric = await resolveUserLyric(track);
+  if (!isCurrent()) return null;
+  if (userLyric) {
+    showCandidate(userLyric);
+    return userLyric;
+  }
+  if (track.source === "plugin") {
+    const plugin = await resolvePluginLyric(track);
+    if (!isCurrent()) return null;
+    if (plugin) showCandidate(plugin);
+    return plugin;
+  }
+  const pluginTask = isPluginLyricPreferred() ? resolvePluginLyric(track) : null;
+  let base: ResolvedLyric | null = null;
+  if (track.source === "streaming") {
+    base = await resolveStreamingByPreference(track, {
+      shouldContinue: isCurrent,
+      onCandidate: showCandidate,
+    });
+  } else if (isPlatform(track.source)) {
+    const online = await resolveOnlineByPreference(track, {
+      shouldContinue: isCurrent,
+      onCandidate: showCandidate,
+    });
+    base = online ? { source: online.source, input: online.input } : null;
+  } else if (track.source === "local") {
+    base = await resolveLocalExternalLyrics(track);
+  }
+  if (!isCurrent()) return null;
+  if (pluginTask) {
+    const plugin = await pluginTask;
+    if (!isCurrent()) return null;
+    if (plugin && isBetterFormat(plugin.source.format, base?.source.format ?? null)) base = plugin;
+  } else if (!base) {
+    const plugin = await resolvePluginLyric(track);
+    if (!isCurrent()) return null;
+    if (plugin) base = plugin;
+  }
+  if (!base) return null;
+  showCandidate(base);
+  if (base.source.source === "online" && base.source.format !== "ttml" && !base.pinned) {
+    const ttml = await resolveTTMLOverlay(track, {
+      format: base.source.format,
+      content: base.input.content,
+    });
+    if (!isCurrent()) return null;
+    if (ttml && isBetterFormat(ttml.source.format, base.source.format)) {
+      base = ttml;
+      showCandidate(ttml);
+    }
+  }
+  return base;
 };
 
-/** 为当前候选加载网易云歌词与翻译 */
+const lyricAuthors = ref<string[]>([]);
+const activeLyric = shallowRef<ResolvedLyric | null>(null);
+let renderToken = 0;
+
+/** 为当前候选加载并解析歌词，与全屏播放共用解析与增强管线 */
 const loadLyric = async (): Promise<void> => {
   const token = ++loadToken;
+  renderToken += 1;
+  activeLyric.value = null;
   lyricLines.value = [];
-  if (props.result.startTime === null) return;
-
+  lyricAuthors.value = [];
   lyricLoading.value = true;
   try {
-    const lyric = await requestPlatformLyric("netease", props.result.track);
-    if (token !== loadToken) return;
-    if (!lyric) return;
-    const { lines } = parseLyricForDisplay({
-      source: { source: "online", format: lyric.format, platform: lyric.platform },
-      input: lyric,
-      track: props.result.track,
-    });
-    const mainLines = lines.filter((line) => !line.isBG && lineText(line).length > 0);
-    const contentLines = stripLyricMetadata(mainLines, {
-      keywords: [...defaultKeywords],
-      regexPatterns: [...defaultRegexes],
-    });
-    const visibleMainLines = contentLines.filter(
-      (line) => !isInstrumentalPlaceholder(lineText(line)),
-    );
-    const visibleMainSet = new Set(visibleMainLines);
-    const visibleLines: Array<{ line: LyricLine; order: number }> = [];
-    let includeAttachedBackground = false;
-    for (const [order, line] of lines.entries()) {
-      if (!line.isBG) {
-        includeAttachedBackground = visibleMainSet.has(line);
-        if (includeAttachedBackground) visibleLines.push({ line, order });
-        continue;
-      }
-      if (
-        includeAttachedBackground &&
-        lineText(line).length > 0 &&
-        !isInstrumentalPlaceholder(lineText(line))
-      ) {
-        visibleLines.push({ line, order });
-      }
-    }
-    lyricLines.value = visibleLines
-      .map(({ line, order }) => ({ line: restoreContentTimeline(line), order }))
-      .sort((a, b) => a.line.startTime - b.line.startTime || a.order - b.order)
-      .map(({ line }) => line);
+    await resolveRecognitionLyric(props.result.track, () => token === loadToken);
   } catch {
     // 歌词预览失败不影响识曲候选本身
   } finally {
@@ -136,19 +138,104 @@ const loadLyric = async (): Promise<void> => {
   }
 };
 
+/** 把已解析的歌词按简繁与 AI 增强设置生成展示版本 */
+const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
+  const token = ++renderToken;
+  const { source, input } = resolved;
+  const parsed = parseLyricForDisplay({ source, input, track: props.result.track });
+  const baseLines = parsed.lines;
+  lyricAuthors.value = parsed.authors;
+  const { locale, lyric: lyricSettings } = settings;
+  const cjkMode = lyricSettings.cjkTransform;
+  const needsCjkTransform = cjkMode !== "none";
+  const enhancementRequest = buildLyricEnhancementRequest(
+    baseLines,
+    source,
+    props.result.track,
+    locale,
+    lyricSettings.llmTranslation,
+    lyricSettings.pronunciationOptimization,
+    lyricSettings.pronunciationGranularity,
+    lyricSettings.llmRuby,
+  );
+  const enhancement = enhancementRequest
+    ? window.api.lyricEnhancement.enhance(enhancementRequest).catch(() => null)
+    : null;
+  const transformed = needsCjkTransform
+    ? await applyLyricCjkTransform(baseLines, cjkMode)
+    : baseLines;
+  if (token !== renderToken) return;
+  lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+  lyricLines.value = transformed;
+  lyricLoading.value = false;
+  if (!enhancement) return;
+  const result = await enhancement;
+  if (!result || token !== renderToken) return;
+  const enhanced = needsCjkTransform
+    ? await applyLyricCjkTransform(result.lines, cjkMode)
+    : result.lines;
+  if (token !== renderToken) return;
+  lyricLines.value = enhanced;
+};
+
+const handleEnhancementChanged = (): void => {
+  if (activeLyric.value) void processLyric(activeLyric.value);
+};
+
 watch(
-  [() => props.result.track.id, () => settings.locale, () => settings.lyric.detectBackgroundLyrics],
+  [
+    () => props.result.track.id,
+    () => settings.lyric.lyricSourcePreference,
+    () => settings.lyric.lyricSourceOrder.join(","),
+    () => settings.lyric.lyricFormatOrder.join(","),
+    () => settings.lyric.smartPreferOnline,
+    () => settings.lyric.preferPluginLyric,
+    () => settings.system.lyric.enableOnlineTTMLLyric,
+    () => settings.system.localLyric.enableLocalLyricOverride,
+    () => settings.system.localLyric.repoDirs.join(","),
+  ],
   () => void loadLyric(),
   { immediate: true },
 );
 
-const timelineProgressing = computed(
+watch(
+  [
+    () => settings.locale,
+    () => settings.lyric.detectBackgroundLyrics,
+    () => settings.lyric.cjkTransform,
+    () => settings.lyric.autoGenerateWordByWord,
+    () => settings.lyric.enableExcludeLyrics,
+    () => settings.lyric.excludeLyricsUserKeywords,
+    () => settings.lyric.excludeLyricsUserRegexes,
+    () => settings.lyric.llmTranslation,
+    () => settings.lyric.pronunciationOptimization,
+    () => settings.lyric.pronunciationGranularity,
+    () => settings.lyric.llmRuby,
+  ],
+  () => {
+    if (activeLyric.value) void processLyric(activeLyric.value);
+  },
+);
+
+const lyricActive = computed(
+  () => cardInViewport.value && !status.isPlayerExpanded && !pageHidden.value,
+);
+const lyricPlaying = computed(
   () =>
-    cardInViewport.value &&
-    !status.isPlayerExpanded &&
+    lyricActive.value &&
     (props.controlled ? status.isPlaying : props.result.positionAtResult !== null),
 );
-const timelineRate = computed(() => (props.controlled ? status.speed : 1));
+const lyricFontSize = computed(() =>
+  settings.lyric.adaptiveFontSize
+    ? `calc(${settings.lyric.fontSize} / 1080 * 100vh)`
+    : `${settings.lyric.fontSize}px`,
+);
+const lyricSubFontSize = computed(() => {
+  if (settings.lyric.translationFontSizeFollowMain) return "max(0.5em, 12px)";
+  return settings.lyric.adaptiveFontSize
+    ? `max(12px, calc(${settings.lyric.translationFontSize} / 1080 * 100vh))`
+    : `${settings.lyric.translationFontSize}px`;
+});
 
 /** 获取候选歌词当前的非响应式时间，超出歌曲总时长时按总时长封顶 */
 const getTimelineCurrentTime = (): number | null => {
@@ -165,53 +252,32 @@ const getTimelineCurrentTime = (): number | null => {
   return total > 0 ? Math.min(position, total) : position;
 };
 
-/** 仅在换行或时间显示变化时更新响应式状态 */
-const syncTimeline = (forceAnchor = false): void => {
+/** 读取叠加单曲歌词偏移后的时间 */
+const getLyricTime = (): number => (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+
+/** 同步歌词引擎时间与右下角时间文案 */
+const syncTimeline = (force = false, seek = false): void => {
   const currentTime = getTimelineCurrentTime();
   const total = props.result.track.duration ?? 0;
-  if (currentTime === null || total <= 0) {
-    timelineTime.value = null;
-    activeIndex.value = -1;
+  if (currentTime === null) {
     currentTimeText.value = "";
     lastDisplayedSecond = -1;
     return;
   }
-
-  const nextActiveIndex = pickLatestStartedIndex(lyricLines.value, currentTime);
-  const lineChanged = nextActiveIndex !== activeIndex.value;
-  if (lineChanged) activeIndex.value = nextActiveIndex;
-
-  const now = performance.now();
-  if (forceAnchor || lineChanged || now - lastAnchorRefreshAt >= ANCHOR_REFRESH_INTERVAL_MS) {
-    timelineTime.value = currentTime;
-    lastAnchorRefreshAt = now;
+  lyricRef.value?.setCurrentTime(currentTime + status.lyricOffsetMs, seek);
+  if (total <= 0) {
+    currentTimeText.value = "";
+    lastDisplayedSecond = -1;
+    return;
   }
-
   const displayedSecond = Math.floor(currentTime / 1000);
-  // 锚点强制刷新时也重算文案，保证 TimeFormat 设置切换即时生效
-  if (displayedSecond !== lastDisplayedSecond || forceAnchor) {
+  // 强制刷新时也重算文案，保证 TimeFormat 设置切换即时生效
+  if (displayedSecond !== lastDisplayedSecond || force) {
     // 推导时间随 TimeFormat 设置展示为「推导/总时长」
     currentTimeText.value = formatTimePairFor(settings.player.timeFormat, currentTime, total);
     lastDisplayedSecond = displayedSecond;
   }
 };
-
-const visibleLines = computed(() => {
-  if (lyricLines.value.length === 0) return [];
-  const center = Math.max(0, activeIndex.value);
-  const half = Math.max(
-    MIN_VISIBLE_LYRIC_LINES,
-    Math.ceil(lyricPanelHeight.value / LYRIC_LINE_SPACING_PX),
-  );
-  const start = Math.max(0, center - Math.ceil(half / 2));
-  const end = Math.min(lyricLines.value.length, start + half);
-  return lyricLines.value.slice(start, end).map((line, offset) => {
-    const index = start + offset;
-    return { line, index, distance: index - center };
-  });
-});
-
-const showLyricPanel = computed(() => lyricLoading.value || lyricLines.value.length > 0);
 
 const stopTimeline = (): void => {
   if (timelineRafId === 0) return;
@@ -219,53 +285,40 @@ const stopTimeline = (): void => {
   timelineRafId = 0;
 };
 
-const tickTimeline = (timestamp: number): void => {
+const tickTimeline = (): void => {
   timelineRafId = 0;
-  if (
-    document.hidden ||
-    !cardInViewport.value ||
-    status.isPlayerExpanded ||
-    !showLyricPanel.value
-  ) {
-    return;
-  }
-  if (timestamp - lastTimelinePollAt >= TIMELINE_POLL_INTERVAL_MS) {
-    lastTimelinePollAt = timestamp;
-    syncTimeline();
-  }
+  if (!lyricActive.value) return;
+  syncTimeline();
   timelineRafId = requestAnimationFrame(tickTimeline);
 };
 
 const startTimeline = (): void => {
-  if (
-    timelineRafId !== 0 ||
-    document.hidden ||
-    !cardInViewport.value ||
-    status.isPlayerExpanded ||
-    !showLyricPanel.value
-  ) {
-    return;
-  }
+  if (timelineRafId !== 0 || !lyricActive.value) return;
   timelineRafId = requestAnimationFrame(tickTimeline);
 };
 
-const handleVisibilityChange = (): void => {
-  if (document.hidden) {
+/** 根据卡片可见状态启动或冻结歌词引擎与时间循环 */
+const syncEngineActivity = (seek = false): void => {
+  if (!lyricActive.value) {
     stopTimeline();
+    lyricRef.value?.freeze();
     return;
   }
-  syncTimeline(true);
+  syncTimeline(true, seek);
+  lyricRef.value?.resume();
   startTimeline();
 };
 
-watch(showLyricPanel, (visible) => {
-  if (!visible) {
-    stopTimeline();
-    return;
-  }
-  syncTimeline(true);
-  startTimeline();
-});
+/** 引擎就绪后同步当前时间与运行状态 */
+const onLyricReady = (): void => {
+  syncEngineActivity(true);
+};
+
+const handleVisibilityChange = (): void => {
+  pageHidden.value = document.hidden;
+};
+
+watch(lyricActive, () => syncEngineActivity(true));
 
 watch(
   [
@@ -275,9 +328,7 @@ watch(
     () => props.result.resultTimestamp,
   ],
   () => {
-    lastTimelinePollAt = 0;
-    lastAnchorRefreshAt = 0;
-    syncTimeline(true);
+    syncTimeline(true, true);
     startTimeline();
   },
 );
@@ -287,18 +338,14 @@ watch([() => status.isPlaying, () => status.speed], () => {
 });
 
 watch([() => settings.player.timeFormat, () => props.result.track.duration], () => {
-  if (timelineTime.value !== null) syncTimeline(true);
+  syncTimeline(true);
 });
 
 watch(
-  () => status.isPlayerExpanded,
-  (expanded) => {
-    if (expanded) {
-      stopTimeline();
-      return;
-    }
-    syncTimeline(true);
-    startTimeline();
+  () => settings.lyric.engine,
+  () => {
+    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+    nextTick(() => syncEngineActivity(true));
   },
 );
 
@@ -306,39 +353,20 @@ useIntersectionObserver(cardRef, ([entry]) => {
   const visible = entry?.isIntersecting ?? false;
   if (visible === cardInViewport.value) return;
   cardInViewport.value = visible;
-  if (!visible) {
-    stopTimeline();
-    return;
-  }
-  syncTimeline(true);
-  startTimeline();
-});
-
-watch(lyricPanelRef, (el) => {
-  lyricPanelObserver?.disconnect();
-  lyricPanelObserver = null;
-  if (!el) {
-    lyricPanelHeight.value = 0;
-    return;
-  }
-  const observer = new ResizeObserver(([entry]) => {
-    lyricPanelHeight.value = entry.contentRect.height;
-  });
-  observer.observe(el);
-  lyricPanelObserver = observer;
 });
 
 onMounted(() => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
-  syncTimeline(true);
-  startTimeline();
+  window.addEventListener("lyric-enhancement:changed", handleEnhancementChanged);
+  pageHidden.value = document.hidden;
+  syncEngineActivity(true);
 });
 
 onBeforeUnmount(() => {
   loadToken += 1;
+  renderToken += 1;
   document.removeEventListener("visibilitychange", handleVisibilityChange);
-  lyricPanelObserver?.disconnect();
-  lyricPanelObserver = null;
+  window.removeEventListener("lyric-enhancement:changed", handleEnhancementChanged);
   stopTimeline();
 });
 
@@ -420,108 +448,88 @@ const goAlbum = (): void => {
     </div>
 
     <div
-      v-if="showLyricPanel"
-      ref="lyricPanelRef"
-      class="mx-4 mb-4 mt-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-on-surface/[0.035] px-4"
+      class="relative mx-4 mb-4 mt-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg bg-on-surface/[0.035]"
     >
       <div
         v-if="lyricLoading"
-        class="flex flex-1 items-center justify-center gap-2 text-sm text-on-surface-variant/50"
+        class="flex flex-1 items-center justify-center gap-2 px-4 text-sm text-on-surface-variant/50"
       >
         <IconLucideLoaderCircle class="size-4 animate-spin" />
         {{ t("audioRecognition.lyricLoading") }}
       </div>
-      <div v-else class="relative flex-1 overflow-hidden">
-        <TransitionGroup name="recognition-lyric" move-class="recognition-lyric-no-move">
-          <div
-            v-for="item in visibleLines"
-            :key="`${item.line.startTime}:${item.index}`"
-            class="recognition-lyric-line absolute inset-x-0 top-1/2 text-center"
-            :class="item.index === activeIndex ? 'text-on-surface' : 'text-on-surface-variant/30'"
-            :style="{
-              transform: `translate3d(0, calc(-50% + ${item.distance * LYRIC_LINE_SPACING_PX}px), 0)`,
-              opacity:
-                item.index === activeIndex
-                  ? 1
-                  : Math.max(0.28, 0.58 - 0.3 * (Math.abs(item.distance) - 1)),
-            }"
-          >
-            <div class="flex min-w-0 items-center justify-center">
-              <div class="recognition-main-wrap min-w-0 max-w-full text-center">
-                <div
-                  class="recognition-main-text"
-                  :style="{
-                    transform: item.index === activeIndex ? 'scale(1)' : 'scale(0.875)',
-                  }"
+      <div
+        v-else-if="lyricLines.length > 0"
+        class="recognition-lyric-area pointer-events-none relative min-h-0 flex-1"
+        :style="{
+          fontSize: lyricFontSize,
+          fontWeight: String(settings.lyric.fontWeight),
+          fontFamily: settings.lyric.fontFamily || undefined,
+          '--lp-credit-opacity': '1',
+          '--lp-color': 'rgb(var(--s-on-surface))',
+          '--lp-sub-font-size': lyricSubFontSize,
+          '--lyric-font-zh': settings.lyric.fontFamilyChinese || undefined,
+          '--lyric-font-ja': settings.lyric.fontFamilyJapanese || undefined,
+          '--lyric-font-ko': settings.lyric.fontFamilyKorean || undefined,
+          '--lyric-font-latin': settings.lyric.fontFamilyLatin || undefined,
+          mixBlendMode: settings.lyric.lyricBlendMode,
+        }"
+      >
+        <Lyrics
+          ref="lyricRef"
+          :lyric-lines="lyricLines"
+          :initial-time="lyricInitialTime"
+          :playing="lyricPlaying"
+          :time-provider="getLyricTime"
+          @ready="onLyricReady"
+        >
+          <template #bottom>
+            <div
+              v-if="lyricAuthors.length > 0"
+              class="w-full flex flex-wrap items-center justify-start text-left text-[max(0.5em,10px)]"
+            >
+              <span class="text-on-surface-variant/40 select-none">
+                {{ t("player.lyricCredit") }}
+              </span>
+              <template v-for="(author, idx) in lyricAuthors" :key="author">
+                <span v-if="idx > 0" class="mx-0.5 text-on-surface-variant/30">,</span>
+                <span
+                  class="ml-1 cursor-pointer rounded-md px-1.5 py-0.5 text-on-surface-variant/50 transition-all duration-200 hover:bg-on-surface/10 hover:text-on-surface active:scale-95"
+                  @click.stop="openExternal(`https://github.com/${author}`)"
                 >
-                  <AudioRecognitionLyricText
-                    :line="item.line"
-                    :current-time="item.index === activeIndex ? timelineTime : null"
-                    :progressing="timelineProgressing"
-                    :rate="timelineRate"
-                    :word-by-word="item.index === activeIndex"
-                  />
-                </div>
-                <div
-                  v-if="item.line.translatedLyric"
-                  class="recognition-translation mt-0.5 truncate text-xs"
-                  :class="item.index === activeIndex ? 'opacity-55' : 'opacity-40'"
-                >
-                  {{ item.line.translatedLyric }}
-                </div>
-              </div>
+                  {{ "@" + author }}
+                </span>
+              </template>
             </div>
-          </div>
-        </TransitionGroup>
-        <span class="absolute bottom-2 right-0 text-[11px] tabular-nums text-on-surface-variant/35">
-          {{ currentTimeText }}
-        </span>
+          </template>
+        </Lyrics>
       </div>
+      <div
+        v-else
+        class="flex flex-1 items-center justify-center px-4 text-sm text-on-surface-variant/40"
+      >
+        {{ t("audioRecognition.noLyric") }}
+      </div>
+      <span
+        v-if="!lyricLoading && lyricLines.length > 0"
+        class="pointer-events-none absolute bottom-2 right-4 z-10 text-[11px] tabular-nums text-on-surface-variant/35"
+      >
+        {{ currentTimeText }}
+      </span>
     </div>
   </article>
 </template>
 
 <style scoped>
-.recognition-lyric-line {
-  transition:
-    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 380ms ease,
-    color 380ms ease;
-}
-
-.recognition-lyric-no-move {
-  transition: none !important;
-}
-
-.recognition-main-text {
-  font-size: 1rem;
-  font-weight: 500;
-  line-height: 1.5rem;
-  transform-origin: center;
-  transition: transform 480ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.recognition-translation {
-  transition: opacity 320ms ease;
-}
-
-.recognition-lyric-enter-active,
-.recognition-lyric-leave-active {
-  transition:
-    opacity 300ms ease,
-    translate 420ms cubic-bezier(0.22, 1, 0.36, 1),
-    scale 420ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.recognition-lyric-enter-from {
-  opacity: 0 !important;
-  translate: 0 0.35rem;
-  scale: 0.98;
-}
-
-.recognition-lyric-leave-to {
-  opacity: 0 !important;
-  translate: 0 -0.35rem;
-  scale: 0.98;
+.recognition-lyric-area {
+  filter: drop-shadow(0px 4px 6px rgba(0, 0, 0, 0.2));
+  mask: linear-gradient(
+    180deg,
+    hsla(0, 0%, 100%, 0) 0,
+    hsla(0, 0%, 100%, 0.6) 5%,
+    #fff 10%,
+    #fff 75%,
+    hsla(0, 0%, 100%, 0.6) 85%,
+    hsla(0, 0%, 100%, 0) 100%
+  );
 }
 </style>
