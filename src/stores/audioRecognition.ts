@@ -66,6 +66,8 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
   const isActive = computed(() => ["requesting", "recording", "matching"].includes(phase.value));
 
   let runToken = 0;
+  /** 当前识别轮次标识，用于过滤主进程迟到的过期事件 */
+  let activeRunId: string | null = null;
   let startedAt: number | null = null;
   let elapsedTimer: ReturnType<typeof setInterval> | undefined;
   /** 渲染进程麦克风采集的取消句柄 */
@@ -114,6 +116,7 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
   const fail = (token: number, kind: AudioRecognitionFailure, reason?: unknown): void => {
     if (token !== runToken) return;
     releaseCapture();
+    activeRunId = null;
     phase.value = "error";
     failure.value = kind;
     error.value = reason instanceof Error ? reason.message : reason ? String(reason) : "";
@@ -125,15 +128,22 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
     token: number,
   ): Promise<void> => {
     const resultTimestamp = Date.now();
+    // 同一歌曲可能在候选列表重复出现，按 songId 去重并保留首个候选，避免结果列表 key 重复
+    const seen = new Set<string>();
+    const uniqueCandidates = candidates.filter((candidate) => {
+      if (seen.has(candidate.songId)) return false;
+      seen.add(candidate.songId);
+      return true;
+    });
     let tracks: Track[] = [];
     try {
-      tracks = await songsByIds(candidates.map((candidate) => candidate.songId));
+      tracks = await songsByIds(uniqueCandidates.map((candidate) => candidate.songId));
     } catch {
       // 识曲响应已包含基础歌曲信息，详情补全失败不阻塞结果展示
     }
     if (token !== runToken) return;
     const detailById = new Map(tracks.map((track) => [track.id, track]));
-    results.value = candidates.map((candidate) => ({
+    results.value = uniqueCandidates.map((candidate) => ({
       track: detailById.get(candidate.songId) ?? candidateToTrack(candidate),
       startTime: candidate.startTime ?? null,
       positionAtResult: candidate.positionAtResult ?? null,
@@ -145,10 +155,12 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
   /**
    * 原生采集不可用时，在渲染进程采集麦克风 PCM 后交给主进程识别
    * @param token - 本轮识别令牌
+   * @param runId - 本轮识别标识
    */
-  const captureInRenderer = async (token: number): Promise<void> => {
-    micAbort = new AbortController();
-    const signal = micAbort.signal;
+  const captureInRenderer = async (token: number, runId: string): Promise<void> => {
+    const controller = new AbortController();
+    micAbort = controller;
+    const signal = controller.signal;
     let handle: MicrophoneCaptureHandle | undefined;
     micResume = false;
     if (useStatusStore().isPlaying) {
@@ -164,26 +176,29 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
       if (token !== runToken || signal.aborted) return;
       const pcm = await handle.stop();
       if (token !== runToken || signal.aborted) return;
-      await window.api.recognition.submitPcm(pcm);
+      await window.api.recognition.submitPcm(pcm, runId);
     } catch (reason) {
       if (token !== runToken || signal.aborted) return;
       resumeMicPlayback();
       fail(token, mapMicFailure(reason), reason);
     } finally {
       handle?.close();
-      micAbort = null;
+      // 快速重启时旧轮次的清理不能清掉新轮次的控制器
+      if (micAbort === controller) micAbort = null;
     }
   };
 
   /** 处理主进程识别事件 */
   const handleEvent = (event: RecognitionEvent): void => {
+    if (!activeRunId || event.runId !== activeRunId) return;
+    const token = runToken;
     if (event.phase === "capturing") {
       startTimer();
       if (phase.value === "requesting") phase.value = "recording";
       return;
     }
     if (event.phase === "done") {
-      const token = runToken;
+      activeRunId = null;
       releaseCapture();
       resumeMicPlayback();
       const candidates = event.candidates ?? [];
@@ -196,13 +211,12 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
       return;
     }
     if (event.phase === "error") {
-      const token = runToken;
+      activeRunId = null;
       releaseCapture();
       resumeMicPlayback();
       phase.value = "error";
       failure.value = event.error ? FAILURE_BY_CODE[event.error.code] : "capture";
       error.value = event.error?.message ?? "";
-      if (token !== runToken) return;
     }
   };
 
@@ -220,9 +234,11 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
   /** 停止当前识别 */
   const stop = (): void => {
     runToken += 1;
+    activeRunId = null;
     releaseCapture();
-    micAbort?.abort();
+    const controller = micAbort;
     micAbort = null;
+    controller?.abort();
     resumeMicPlayback();
     void window.api.recognition.cancel();
     phase.value = "idle";
@@ -240,6 +256,8 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
     source.value = input;
     runToken += 1;
     const token = runToken;
+    const runId = crypto.randomUUID();
+    activeRunId = runId;
     releaseCapture();
     phase.value = "requesting";
     failure.value = "";
@@ -252,13 +270,14 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
       if (token !== runToken) return;
       if (supported) {
         await window.api.recognition.start({
+          runId,
           source: input,
           durationMs: MAX_DURATION_SECONDS * 1000,
         });
         return;
       }
       if (input === "microphone") {
-        await captureInRenderer(token);
+        await captureInRenderer(token, runId);
         return;
       }
       fail(token, "unsupported");

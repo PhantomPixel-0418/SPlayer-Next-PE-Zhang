@@ -24,6 +24,7 @@ import { useDownload } from "@/composables/useDownload";
 import { navigateToAlbum, navigateToArtist, navigateToVideo } from "@/utils/navigate";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
+import { useMediaStore } from "@/stores/media";
 import { getCurrentTime as getPlayerCurrentTime } from "@/services/playback";
 
 const props = defineProps<{
@@ -41,6 +42,7 @@ const { t } = useI18n();
 const router = useRouter();
 const settings = useSettingsStore();
 const status = useStatusStore();
+const media = useMediaStore();
 const fav = useFavorite();
 const { enqueue: enqueueDownload } = useDownload();
 const lyricRef = ref<InstanceType<typeof Lyrics>>();
@@ -127,6 +129,31 @@ const lyricAuthors = ref<string[]>([]);
 const activeLyric = shallowRef<ResolvedLyric | null>(null);
 let renderToken = 0;
 
+/** 歌词偏移存储键中的歌词源标识，与主进程 nowPlaying 保持一致 */
+const lyricOffsetSourceKey = (source: ResolvedLyric["source"]): string =>
+  source.source === "online" && source.platform ? `online:${source.platform}` : source.source;
+
+/**
+ * 当前候选的歌词偏移：正在播放的曲目沿用实时偏移，
+ * 其余候选按自身曲目与已解析歌词源读取持久化偏移，避免套用当前播放曲目的偏移
+ */
+const candidateLyricOffset = computed(() => {
+  const currentTrack = props.result.track;
+  const playingTrack = media.track;
+  if (
+    playingTrack &&
+    playingTrack.id === currentTrack.id &&
+    playingTrack.source === currentTrack.source
+  ) {
+    return status.lyricOffsetMs;
+  }
+  const source = activeLyric.value?.source;
+  if (!source) return 0;
+  return (
+    settings.system.player.lyricOffsets[`${currentTrack.id}|${lyricOffsetSourceKey(source)}`] ?? 0
+  );
+});
+
 /** 为当前候选加载并解析歌词，与全屏播放共用解析与增强管线 */
 const loadLyric = async (): Promise<void> => {
   const token = ++loadToken;
@@ -171,7 +198,7 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
     ? await applyLyricCjkTransform(baseLines, cjkMode)
     : baseLines;
   if (token !== renderToken) return;
-  lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+  lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
   lyricLines.value = transformed;
   lyricLoading.value = false;
   if (!enhancement) return;
@@ -291,19 +318,29 @@ const getTimelineCurrentTime = (): number | null => {
   return total > 0 ? Math.min(position, total) : position;
 };
 
-/** 读取叠加单曲歌词偏移后的时间 */
-const getLyricTime = (): number => (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+/** 读取叠加候选歌词偏移后的时间 */
+const getLyricTime = (): number => (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
+
+/** 歌词引擎当前是否已应用过有效的播放位置 */
+let lyricHasTimelineTime = false;
 
 /** 同步歌词引擎时间与右下角时间文案 */
 const syncTimeline = (force = false, seek = false): void => {
   const currentTime = getTimelineCurrentTime();
   const total = props.result.track.duration ?? 0;
+  const offset = candidateLyricOffset.value;
   if (currentTime === null) {
     currentTimeText.value = "";
     lastDisplayedSecond = -1;
+    // 从有位置的候选切到无位置候选时把歌词引擎重置回起点，避免停留在旧位置
+    if (lyricHasTimelineTime || seek) {
+      lyricRef.value?.setCurrentTime(offset, true);
+      lyricHasTimelineTime = false;
+    }
     return;
   }
-  lyricRef.value?.setCurrentTime(currentTime + status.lyricOffsetMs, seek);
+  lyricHasTimelineTime = true;
+  lyricRef.value?.setCurrentTime(currentTime + offset, seek);
   if (total <= 0) {
     currentTimeText.value = "";
     lastDisplayedSecond = -1;
@@ -380,10 +417,14 @@ watch([() => settings.player.timeFormat, () => props.result.track.duration], () 
   syncTimeline(true);
 });
 
+watch(candidateLyricOffset, () => {
+  if (lyricActive.value) syncTimeline(true, true);
+});
+
 watch(
   () => settings.lyric.engine,
   () => {
-    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + status.lyricOffsetMs;
+    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
     nextTick(() => syncEngineActivity(true));
   },
 );

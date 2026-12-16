@@ -6,12 +6,13 @@ import { cancelRecognition, startRecognition } from "./session";
 const mocks = vi.hoisted(() => ({
   permission: vi.fn<() => Promise<boolean>>(),
   start: vi.fn<(config: unknown, callback: (event: JsCaptureEvent) => void) => void>(),
+  cancel: vi.fn(),
   pause: vi.fn(),
   play: vi.fn(async () => {}),
   broadcast: vi.fn(),
-  fingerprintPcm: vi.fn<(pcm: Float32Array) => Promise<{ ok: true; fingerprint: string }>>(
-    async () => ({ ok: true, fingerprint: "fp" }),
-  ),
+  fingerprintPcm: vi.fn<
+    (pcm: Float32Array) => Promise<{ ok: true; fingerprint: string } | { ok: false; error: string }>
+  >(async () => ({ ok: true, fingerprint: "fp" })),
   matchAudio: vi.fn<
     (
       fingerprint: string,
@@ -33,7 +34,7 @@ vi.mock("@main/utils/nativeLoader", () => ({
     AudioCaptureSession: class {
       isSupported = () => true;
       start = mocks.start;
-      cancel = vi.fn();
+      cancel = mocks.cancel;
     },
   }),
 }));
@@ -54,8 +55,8 @@ vi.mock("./fingerprint", () => ({
 }));
 vi.mock("./match", () => ({ matchAudio: mocks.matchAudio }));
 
-const microphone = { source: "microphone", durationMs: 8000 } as const;
-const system = { source: "system", durationMs: 8000 } as const;
+const microphone = { runId: "mic-run", source: "microphone", durationMs: 8000 } as const;
+const system = { runId: "sys-run", source: "system", durationMs: 8000 } as const;
 
 /** 生成指定样本数的非静音 8 kHz PCM 分块 */
 const pcmChunk = (samples: number): Buffer =>
@@ -90,7 +91,11 @@ it("拒绝麦克风授权时保留播放并报告权限错误", async () => {
   expect(mocks.pause).not.toHaveBeenCalled();
   expect(mocks.broadcast).toHaveBeenCalledWith(
     "recognition:event",
-    { phase: "error", error: expect.objectContaining({ code: "permission-denied" }) },
+    {
+      runId: microphone.runId,
+      phase: "error",
+      error: expect.objectContaining({ code: "permission-denied" }),
+    },
     false,
   );
 });
@@ -104,7 +109,7 @@ it("等待麦克风授权时切换为系统声音，迟到的授权不会打开�
   await pending;
   expect(mocks.permission).toHaveBeenCalledExactlyOnceWith("microphone");
   expect(mocks.start).toHaveBeenCalledExactlyOnceWith(
-    { ...system, chunkMs: 3000 },
+    { source: system.source, durationMs: system.durationMs, chunkMs: 3000 },
     expect.any(Function),
   );
 });
@@ -130,7 +135,7 @@ it("识别位置以分块到达时刻锚定，不计入采集设备启动耗时"
     ok: true,
     songs: [{ song: { id: 7, name: "歌曲", artists: [{ name: "歌手" }] }, startTime: 50_000 }],
   });
-  await startRecognition({ source: "system", durationMs: 16_000 });
+  await startRecognition(system);
   const onEvent = mocks.start.mock.calls[0]![1];
   // 采集设备启动耗时 300ms 后才收到第一个 3 秒分块
   vi.setSystemTime(startWall + 300 + 3000);
@@ -145,7 +150,7 @@ it("匹配期间歌曲继续播放的进度计入识别位置，并修正分块�
   vi.setSystemTime(startWall);
   const pendingMatch = Promise.withResolvers<Awaited<ReturnType<typeof mocks.matchAudio>>>();
   mocks.matchAudio.mockReturnValueOnce(pendingMatch.promise);
-  await startRecognition({ source: "system", durationMs: 16_000 });
+  await startRecognition(system);
   const onEvent = mocks.start.mock.calls[0]![1];
   // 分块越过 3 秒边界 20ms 后才到达
   const arrivedAt = startWall + 300 + 3000;
@@ -161,4 +166,23 @@ it("匹配期间歌曲继续播放的进度计入识别位置，并修正分块�
   });
   await flushMicrotasks();
   expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(40_000 + 3000 + 500 + 20);
+  expect(doneEvent().runId).toBe(system.runId);
+});
+
+it("指纹生成失败时停止原生采集并报告错误", async () => {
+  mocks.fingerprintPcm.mockResolvedValueOnce({ ok: false, error: "fingerprint failed" });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.cancel).toHaveBeenCalled();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: system.runId,
+      phase: "error",
+      error: expect.objectContaining({ message: "fingerprint failed" }),
+    },
+    false,
+  );
 });

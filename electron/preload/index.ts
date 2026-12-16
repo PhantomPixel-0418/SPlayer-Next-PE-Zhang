@@ -858,7 +858,7 @@ const api = {
     isSupported: () => ipcRenderer.invoke("recognition:isSupported"),
     /**
      * 启动一次识别
-     * @param config - 采集来源与时长
+     * @param config - 采集来源、时长与轮次标识
      */
     start: (config: RecognitionConfig) => ipcRenderer.invoke("recognition:start", config),
     /** 取消当前识别 */
@@ -866,8 +866,10 @@ const api = {
     /**
      * 提交渲染进程采集的麦克风 PCM（macOS/Linux 路径）
      * @param pcm - 8 kHz 单声道样本
+     * @param runId - 本轮识别标识
      */
-    submitPcm: (pcm: Float32Array) => ipcRenderer.invoke("recognition:submitPcm", pcm),
+    submitPcm: (pcm: Float32Array, runId: string) =>
+      ipcRenderer.invoke("recognition:submitPcm", pcm, runId),
     /**
      * 订阅识别进度事件
      * @param callback - 进度 / 结果 / 错误

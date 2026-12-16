@@ -13,6 +13,10 @@ const timeFormatConfig: Record<TimeFormat, [TimeDisplayType, TimeDisplayType]> =
   "current-remaining": ["current", "remaining"],
 };
 
+/** 读取时间格式配置，未知值回退到默认的已播放/总时长 */
+const resolveTimeFormatConfig = (timeFormat: TimeFormat): [TimeDisplayType, TimeDisplayType] =>
+  timeFormatConfig[timeFormat] ?? timeFormatConfig["current-total"];
+
 // 所有的歌曲播放时间显示格式
 const timeFormats = Object.keys(timeFormatConfig) as TimeFormat[];
 
@@ -22,7 +26,7 @@ export const formatTimePairFor = (
   currentMs: number,
   totalMs: number,
 ): string => {
-  const [left, right] = timeFormatConfig[timeFormat];
+  const [left, right] = resolveTimeFormatConfig(timeFormat);
   const render = (type: TimeDisplayType): string => {
     switch (type) {
       case "current":
@@ -52,7 +56,7 @@ export const useTimeFormat = () => {
    */
   const useTimeDisplay = (index: 0 | 1) =>
     computed(() => {
-      const display = timeFormatConfig[settingsStore.player.timeFormat][index];
+      const display = resolveTimeFormatConfig(settingsStore.player.timeFormat)[index];
       switch (display) {
         case "current":
           return formatTime(statusStore.position);

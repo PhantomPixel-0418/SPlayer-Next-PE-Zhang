@@ -23,8 +23,8 @@ export const registerRecognitionIpc = (): void => {
     return { success: true };
   });
   // 原生采集不可用时由渲染进程传入麦克风 PCM
-  ipcMain.handle("recognition:submitPcm", (_event, pcm: Float32Array) => {
-    submitPcm(pcm);
+  ipcMain.handle("recognition:submitPcm", (_event, pcm: Float32Array, runId: string) => {
+    submitPcm(pcm, runId);
     return { success: true };
   });
 };

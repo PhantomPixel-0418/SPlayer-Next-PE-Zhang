@@ -53,6 +53,7 @@ export const useRecognitionSession = () => {
   const source = ref<RecognitionSource>("system");
 
   let unsubscribe: (() => void) | null = null;
+  let activeRunId: string | null = null;
   let abort = new AbortController();
   /** 渲染进程麦克风会话暂停后是否仍需恢复播放 */
   let shouldResume = false;
@@ -75,6 +76,7 @@ export const useRecognitionSession = () => {
 
   /** 处理主进程广播的识别事件 */
   const handleEvent = (event: RecognitionEvent): void => {
+    if (!activeRunId || event.runId !== activeRunId) return;
     phase.value = event.phase;
     if (event.level !== undefined) level.value = event.level;
     if (event.candidates) candidates.value = event.candidates;
@@ -86,8 +88,11 @@ export const useRecognitionSession = () => {
     }
   };
 
-  /** 原生采集不可用时，通过渲染进程麦克风识曲 */
-  const captureInRenderer = async (): Promise<void> => {
+  /**
+   * 原生采集不可用时，通过渲染进程麦克风识曲
+   * @param runId - 本轮识别标识
+   */
+  const captureInRenderer = async (runId: string): Promise<void> => {
     abort = new AbortController();
     const signal = abort.signal;
     let handle: MicrophoneCaptureHandle | undefined;
@@ -103,7 +108,7 @@ export const useRecognitionSession = () => {
       if (signal.aborted) return;
       await waitCapture(DEFAULT_DURATION_MS, signal);
       const pcm = await handle.stop();
-      if (!signal.aborted) await window.api.recognition.submitPcm(pcm);
+      if (!signal.aborted) await window.api.recognition.submitPcm(pcm, runId);
     } catch (err) {
       if (signal.aborted) return;
       error.value = { code: mapMicError(err), message: String(err) };
@@ -122,11 +127,17 @@ export const useRecognitionSession = () => {
     if (supported.value === null) return;
     reset();
     source.value = input;
+    const runId = crypto.randomUUID();
+    activeRunId = runId;
     phase.value = "capturing";
     if (supported.value) {
-      await window.api.recognition.start({ source: input, durationMs: DEFAULT_DURATION_MS });
+      await window.api.recognition.start({
+        runId,
+        source: input,
+        durationMs: DEFAULT_DURATION_MS,
+      });
     } else if (input === "microphone") {
-      await captureInRenderer();
+      await captureInRenderer(runId);
     } else {
       error.value = { code: "unsupported", message: "当前平台不支持采集系统声音" };
       phase.value = "error";
@@ -138,6 +149,7 @@ export const useRecognitionSession = () => {
    * @param resetState - 是否同时恢复初始界面
    */
   const stop = (resetState = true): void => {
+    activeRunId = null;
     void window.api.recognition.cancel();
     abort.abort();
     resumePlayback();

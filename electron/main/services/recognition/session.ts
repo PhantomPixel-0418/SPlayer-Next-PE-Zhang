@@ -54,9 +54,15 @@ let wasPlaying = false;
 /** 会话令牌：start / submit / cancel 时递增，指纹与匹配步骤据此识别取消 */
 let sessionToken = 0;
 
+/** 归一化渲染进程传入的轮次标识，缺失时兜底生成 */
+const normalizeRunId = (value: unknown): string =>
+  typeof value === "string" && value.trim()
+    ? value.trim().slice(0, 64)
+    : randomBytes(8).toString("hex");
+
 /** 推送识别事件；level 属于高频事件，仅在窗口可见时广播 */
-const emit = (event: RecognitionEvent): void => {
-  broadcast("recognition:event", event, event.phase === "capturing");
+const emit = (runId: string, event: Omit<RecognitionEvent, "runId">): void => {
+  broadcast("recognition:event", { runId, ...event }, event.phase === "capturing");
 };
 
 /** 将原生错误码映射为共享错误码 */
@@ -107,8 +113,9 @@ const normalizeLevel = (pcm: Float32Array): Float32Array => {
   return out;
 };
 
-/** 结束会话并恢复播放 */
+/** 结束会话并恢复播放，同时确保原生采集实例已停止 */
 const finishSession = (): void => {
+  activeSession?.cancel();
   activeSession = null;
   activeProgressive = null;
   if (wasPlaying) {
@@ -119,9 +126,9 @@ const finishSession = (): void => {
   }
 };
 
-const emitError = (code: RecognitionErrorCode, message: string): void => {
+const emitError = (runId: string, code: RecognitionErrorCode, message: string): void => {
   recognitionLog.warn(`识别失败 [${code}]: ${message}`);
-  emit({ phase: "error", error: { code, message } });
+  emit(runId, { phase: "error", error: { code, message } });
   finishSession();
 };
 
@@ -150,6 +157,7 @@ const mapCandidates = (
 /** 渐进式识别状态 */
 interface ProgressiveSession {
   token: number;
+  runId: string;
   inst: CaptureSessionInstance;
   /** 累计 PCM（8 kHz 单声道） */
   samples: Float32Array;
@@ -182,15 +190,18 @@ interface ProgressiveSession {
 /**
  * 创建渐进式识别状态
  * @param token - 会话令牌
+ * @param runId - 本轮识别标识
  * @param inst - 原生采集实例
  * @param durationMs - 最大采集时长
  */
 const createProgressiveSession = (
   token: number,
+  runId: string,
   inst: CaptureSessionInstance,
   durationMs: number,
 ): ProgressiveSession => ({
   token,
+  runId,
   inst,
   samples: new Float32Array((durationMs / 1000) * 8000),
   length: 0,
@@ -255,18 +266,19 @@ const runAttempt = async (
     state.silentAttempts++;
     return;
   }
-  emit({ phase: "fingerprinting" });
+  emit(state.runId, { phase: "fingerprinting" });
   const fingerprint = await fingerprintPcm(pcm);
   if (state.token !== sessionToken || state.finished) return;
   if (!fingerprint.ok) {
     state.finished = true;
     emitError(
+      state.runId,
       fingerprint.error === "afp-unavailable" ? "afp-unavailable" : "unknown",
       fingerprint.error,
     );
     return;
   }
-  emit({ phase: "matching" });
+  emit(state.runId, { phase: "matching" });
   const match = await matchAudio(
     fingerprint.fingerprint,
     attempt.end / 8000,
@@ -290,8 +302,7 @@ const runAttempt = async (
   });
   state.finished = true;
   recognitionLog.info(`识别完成，候选 ${candidates.length} 个，累计 ${attempt.end / 8000} 秒`);
-  emit({ phase: "done", candidates });
-  state.inst.cancel();
+  emit(state.runId, { phase: "done", candidates });
   finishSession();
 };
 
@@ -325,15 +336,15 @@ const finalizeProgressive = (state: ProgressiveSession): void => {
   state.finished = true;
   if (state.successfulAttempts > 0) {
     recognitionLog.info("识别完成，没有匹配到歌曲");
-    emit({ phase: "done", candidates: [] });
+    emit(state.runId, { phase: "done", candidates: [] });
     finishSession();
     return;
   }
   if (state.lastError === "network") {
-    emitError("network", "音频匹配服务不可用");
+    emitError(state.runId, "network", "音频匹配服务不可用");
     return;
   }
-  emitError("silent-input", "没有采集到有效声音，请检查音频输出");
+  emitError(state.runId, "silent-input", "没有采集到有效声音，请检查音频输出");
 };
 
 /**
@@ -345,7 +356,7 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
   if (state.finished || state.token !== sessionToken) return;
   switch (event.eventType) {
     case "level":
-      emit({ phase: "capturing", level: event.level ?? 0 });
+      emit(state.runId, { phase: "capturing", level: event.level ?? 0 });
       return;
     case "chunk":
       if (event.data) {
@@ -356,7 +367,7 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
       return;
     case "error":
       state.finished = true;
-      emitError(mapErrorCode(event.errorCode), event.error ?? "未知采集错误");
+      emitError(state.runId, mapErrorCode(event.errorCode), event.error ?? "未知采集错误");
       return;
     case "done":
       state.ended = true;
@@ -378,18 +389,19 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
 export const startRecognition = async (config: RecognitionConfig): Promise<void> => {
   cancelRecognition();
   const token = sessionToken;
+  const runId = normalizeRunId(config.runId);
   const mod = getAudioCapture();
   if (!mod || !mod.AudioCaptureSession) {
-    emitError("unsupported", "当前环境不支持本机采集");
+    emitError(runId, "unsupported", "当前环境不支持本机采集");
     return;
   }
   const inst = new mod.AudioCaptureSession();
   if (!inst.isSupported()) {
-    emitError("unsupported", "当前平台不支持本机采集");
+    emitError(runId, "unsupported", "当前平台不支持本机采集");
     return;
   }
   if (!isAfpAvailable()) {
-    emitError("afp-unavailable", "音频指纹库不可用");
+    emitError(runId, "afp-unavailable", "音频指纹库不可用");
     return;
   }
 
@@ -398,7 +410,7 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
       const granted = await systemPreferences.askForMediaAccess("microphone");
       if (token !== sessionToken) return;
       if (!granted) {
-        emitError("permission-denied", "缺少麦克风权限");
+        emitError(runId, "permission-denied", "缺少麦克风权限");
         return;
       }
     }
@@ -408,10 +420,10 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
       MAX_DURATION_MS,
       Math.max(ATTEMPT_DURATION_SECONDS * 1000, Math.round(config.durationMs)),
     );
-    const state = createProgressiveSession(token, inst, durationMs);
+    const state = createProgressiveSession(token, runId, inst, durationMs);
     activeSession = inst;
     activeProgressive = state;
-    emit({ phase: "capturing" });
+    emit(runId, { phase: "capturing" });
     inst.start(
       {
         source: config.source,
@@ -424,7 +436,7 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
     );
   } catch (error) {
     if (token === sessionToken) {
-      emitError("capture-failed", error instanceof Error ? error.message : String(error));
+      emitError(runId, "capture-failed", error instanceof Error ? error.message : String(error));
     }
   }
 };
@@ -432,20 +444,22 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
 /**
  * 渲染进程麦克风路径：接收 AudioWorklet 采集的 8 kHz PCM 后执行识别
  * @param pcm - 8 kHz 单声道样本
+ * @param runId - 本轮识别标识
  */
-export const submitPcm = (pcm: Float32Array): void => {
+export const submitPcm = (pcm: Float32Array, runId: string): void => {
+  const normalizedRunId = normalizeRunId(runId);
   if (!(pcm instanceof Float32Array) || pcm.length === 0) {
-    emitError("capture-failed", "渲染进程提交了无效的 PCM");
+    emitError(normalizedRunId, "capture-failed", "渲染进程提交了无效的 PCM");
     return;
   }
   if (!isAfpAvailable()) {
-    emitError("afp-unavailable", "音频指纹库不可用");
+    emitError(normalizedRunId, "afp-unavailable", "音频指纹库不可用");
     return;
   }
   sessionToken++;
-  emit({ phase: "capturing" });
+  emit(normalizedRunId, { phase: "capturing" });
   // 渲染进程在采集结束后立即提交，以接收时刻近似整段 PCM 的采集结束时刻
-  void recognizePcm(pcm, sessionToken, Date.now());
+  void recognizePcm(pcm, sessionToken, Date.now(), normalizedRunId);
 };
 
 /**
@@ -454,18 +468,20 @@ export const submitPcm = (pcm: Float32Array): void => {
  * @param pcm - 8 kHz 单声道样本
  * @param token - 会话令牌
  * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
+ * @param runId - 本轮识别标识
  */
 const recognizePcm = async (
   pcm: Float32Array,
   token: number,
   capturedAt: number,
+  runId: string,
 ): Promise<void> => {
   const normalized = normalizeLevel(pcm);
   if (rms(normalized) < SILENCE_RMS_THRESHOLD) {
-    emitError("silent-input", "没有采集到声音，请检查音频输出");
+    emitError(runId, "silent-input", "没有采集到声音，请检查音频输出");
     return;
   }
-  emit({ phase: "fingerprinting" });
+  emit(runId, { phase: "fingerprinting" });
   const windows: Array<{ start: number; pcm: Float32Array }> = [];
   for (let start = 0; start + WINDOW_SAMPLES <= normalized.length; start += STEP_SAMPLES) {
     windows.push({ start, pcm: normalized.subarray(start, start + WINDOW_SAMPLES) });
@@ -481,12 +497,13 @@ const recognizePcm = async (
     if (token !== sessionToken) return;
     if (!fingerprint.ok) {
       emitError(
+        runId,
         fingerprint.error === "afp-unavailable" ? "afp-unavailable" : "unknown",
         fingerprint.error,
       );
       return;
     }
-    emit({ phase: "matching" });
+    emit(runId, { phase: "matching" });
     const match = await matchAudio(
       fingerprint.fingerprint,
       window.pcm.length / 8000,
@@ -495,7 +512,7 @@ const recognizePcm = async (
     );
     if (token !== sessionToken) return;
     if (!match.ok) {
-      emitError("network", "音频匹配服务不可用");
+      emitError(runId, "network", "音频匹配服务不可用");
       return;
     }
     if (match.songs.length === 0) continue;
@@ -510,7 +527,7 @@ const recognizePcm = async (
     break;
   }
   recognitionLog.info(`识别完成，候选 ${candidates.length} 个`);
-  emit({ phase: "done", candidates });
+  emit(runId, { phase: "done", candidates });
   finishSession();
 };
 
@@ -520,7 +537,6 @@ const recognizePcm = async (
 export const cancelRecognition = (): void => {
   sessionToken++;
   if (activeProgressive) activeProgressive.finished = true;
-  activeSession?.cancel();
   finishSession();
 };
 
