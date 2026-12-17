@@ -84,6 +84,7 @@ export const useRecognitionSession = () => {
     if (event.phase !== "capturing") level.value = 0;
     // 识别结束恢复播放
     if (event.phase === "error" || event.phase === "done") {
+      activeRunId = null;
       resumePlayback();
     }
   };
@@ -95,6 +96,7 @@ export const useRecognitionSession = () => {
   const captureInRenderer = async (runId: string): Promise<void> => {
     abort = new AbortController();
     const signal = abort.signal;
+    const isCancelled = (): boolean => activeRunId !== runId || signal.aborted;
     let handle: MicrophoneCaptureHandle | undefined;
     shouldResume = false;
     if (useStatusStore().isPlaying) {
@@ -103,14 +105,17 @@ export const useRecognitionSession = () => {
     }
     try {
       handle = await captureMicrophone((lvl) => {
-        level.value = lvl;
+        if (!isCancelled()) level.value = lvl;
       }, signal);
-      if (signal.aborted) return;
+      if (isCancelled()) return;
       await waitCapture(DEFAULT_DURATION_MS, signal);
+      if (isCancelled()) return;
       const pcm = await handle.stop();
-      if (!signal.aborted) await window.api.recognition.submitPcm(pcm, runId);
+      // 异步采集结束后再次确认轮次，避免旧轮次迟到提交打断新轮次
+      if (isCancelled()) return;
+      await window.api.recognition.submitPcm(pcm, runId);
     } catch (err) {
-      if (signal.aborted) return;
+      if (isCancelled()) return;
       error.value = { code: mapMicError(err), message: String(err) };
       phase.value = "error";
       resumePlayback();
@@ -125,6 +130,8 @@ export const useRecognitionSession = () => {
    */
   const start = async (input: RecognitionSource): Promise<void> => {
     if (supported.value === null) return;
+    stop(false);
+    abort = new AbortController();
     reset();
     source.value = input;
     const runId = crypto.randomUUID();
@@ -149,8 +156,9 @@ export const useRecognitionSession = () => {
    * @param resetState - 是否同时恢复初始界面
    */
   const stop = (resetState = true): void => {
+    const runId = activeRunId;
     activeRunId = null;
-    void window.api.recognition.cancel();
+    void window.api.recognition.cancel(runId ?? undefined);
     abort.abort();
     resumePlayback();
     if (resetState) reset();

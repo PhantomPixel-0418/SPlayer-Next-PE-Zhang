@@ -81,4 +81,43 @@ describe("平台请求协议与解析", () => {
       body: { code: 200, ids: [1] },
     });
   });
+
+  it("匿名隔离请求不携带登录态、复用固定匿名设备身份且禁用重试", async () => {
+    api.fetch
+      .mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"))
+      .mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+    const options = {
+      crypto: "eapi" as const,
+      anonymous: true,
+      retry: false as const,
+      cookie: {
+        MUSIC_U: "login-token",
+        MUSIC_A: "anon-token",
+        NMTID: "nmt-id",
+        _ntes_nuid: "login-nuid",
+      },
+    };
+
+    await expect(createRequest("/api/music/audio/match", {}, options)).rejects.toMatchObject({
+      response: { status: 502 },
+    });
+    await expect(createRequest("/api/music/audio/match", {}, options)).rejects.toMatchObject({
+      response: { status: 502 },
+    });
+
+    expect(api.fetch).toHaveBeenCalledTimes(2);
+    const cookieOf = (index: number): string =>
+      String(api.fetch.mock.calls[index]![1].headers.Cookie);
+    const first = cookieOf(0);
+    const second = cookieOf(1);
+    for (const cookie of [first, second]) {
+      expect(cookie).not.toContain("MUSIC_U");
+      expect(cookie).not.toContain("MUSIC_A");
+      expect(cookie).not.toContain("NMTID");
+      expect(cookie).not.toContain("login-nuid");
+    }
+    const deviceIdOf = (cookie: string): string => cookie.match(/deviceId=([^;]+)/)?.[1] ?? "";
+    expect(deviceIdOf(first)).not.toBe("");
+    expect(deviceIdOf(second)).toBe(deviceIdOf(first));
+  });
 });

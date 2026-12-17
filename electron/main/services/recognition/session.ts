@@ -49,10 +49,30 @@ const getAudioCapture = (): AudioCaptureModule | null => {
 let activeSession: CaptureSessionInstance | null = null;
 /** 当前渐进式识别状态 */
 let activeProgressive: ProgressiveSession | null = null;
+/** 渲染进程 PCM 匹配请求的取消控制器 */
+let activePcmMatch: AbortController | null = null;
 /** 采集系统声音前是否正在播放，结束后恢复 */
 let wasPlaying = false;
 /** 会话令牌：start / submit / cancel 时递增，指纹与匹配步骤据此识别取消 */
 let sessionToken = 0;
+/** 当前识别轮次标识，用于拒绝过期轮次的 PCM 提交与取消 */
+let currentRunId: string | null = null;
+/** 最近已结束的识别轮次，阻止已取消或已完成轮次的迟到操作 */
+const endedRunIds = new Set<string>();
+/** 已结束轮次记录上限，避免长期运行后无限增长 */
+const MAX_ENDED_RUN_IDS = 16;
+
+/** 记录已结束的轮次并按插入顺序淘汰最旧记录 */
+const rememberEndedRunId = (runId: string | null): void => {
+  if (!runId) return;
+  endedRunIds.delete(runId);
+  endedRunIds.add(runId);
+  while (endedRunIds.size > MAX_ENDED_RUN_IDS) {
+    const oldest = endedRunIds.values().next().value;
+    if (oldest === undefined) break;
+    endedRunIds.delete(oldest);
+  }
+};
 
 /** 归一化渲染进程传入的轮次标识，缺失时兜底生成 */
 const normalizeRunId = (value: unknown): string =>
@@ -115,6 +135,11 @@ const normalizeLevel = (pcm: Float32Array): Float32Array => {
 
 /** 结束会话并恢复播放，同时确保原生采集实例已停止 */
 const finishSession = (): void => {
+  rememberEndedRunId(currentRunId);
+  currentRunId = null;
+  activeProgressive?.abort.abort();
+  activePcmMatch?.abort();
+  activePcmMatch = null;
   activeSession?.cancel();
   activeSession = null;
   activeProgressive = null;
@@ -134,7 +159,7 @@ const emitError = (runId: string, code: RecognitionErrorCode, message: string): 
 
 /** 接口返回的 startTime 单位为毫秒，仅接受有限非负数 */
 const normalizeStartTime = (value?: number | null): number | null =>
-  typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null;
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 
 /** 把接口候选映射为共享候选结构 */
 const mapCandidates = (
@@ -185,6 +210,8 @@ interface ProgressiveSession {
   gotChunk: boolean;
   /** 是否已产出结果或错误 */
   finished: boolean;
+  /** 取消当前匹配请求的控制器 */
+  abort: AbortController;
 }
 
 /**
@@ -216,6 +243,7 @@ const createProgressiveSession = (
   ended: false,
   gotChunk: false,
   finished: false,
+  abort: new AbortController(),
 });
 
 /**
@@ -284,12 +312,14 @@ const runAttempt = async (
     attempt.end / 8000,
     attempt.times,
     state.sessionId,
+    state.abort.signal,
   );
-  if (state.token !== sessionToken || state.finished) return;
+  if (state.token !== sessionToken || state.finished || state.abort.signal.aborted) return;
   if (!match.ok) {
-    state.lastError = match.code;
+    if (match.code !== "aborted") state.lastError = match.code;
     return;
   }
+  state.lastError = null;
   state.successfulAttempts++;
   if (match.songs.length === 0) return;
 
@@ -334,14 +364,14 @@ const drainAttempts = async (state: ProgressiveSession): Promise<void> => {
 const finalizeProgressive = (state: ProgressiveSession): void => {
   if (state.finished) return;
   state.finished = true;
+  if (state.lastError === "network") {
+    emitError(state.runId, "network", "音频匹配服务不可用");
+    return;
+  }
   if (state.successfulAttempts > 0) {
     recognitionLog.info("识别完成，没有匹配到歌曲");
     emit(state.runId, { phase: "done", candidates: [] });
     finishSession();
-    return;
-  }
-  if (state.lastError === "network") {
-    emitError(state.runId, "network", "音频匹配服务不可用");
     return;
   }
   emitError(state.runId, "silent-input", "没有采集到有效声音，请检查音频输出");
@@ -371,9 +401,16 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
       return;
     case "done":
       state.ended = true;
-      if (!state.gotChunk && event.data) {
-        appendPcm(state, event.data);
-        scheduleAttempts(state, Date.now());
+      if (event.data) {
+        const doneSamples = Math.floor(event.data.length / 4);
+        if (!state.gotChunk) {
+          appendPcm(state, event.data);
+          scheduleAttempts(state, Date.now());
+        } else if (doneSamples > state.length) {
+          // 分块模式下 done 携带完整录音，只追加分块尚未覆盖的尾部样本
+          appendPcm(state, event.data.subarray(state.length * 4));
+          scheduleAttempts(state, Date.now());
+        }
       }
       if (!state.draining) finalizeProgressive(state);
       return;
@@ -390,6 +427,7 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
   cancelRecognition();
   const token = sessionToken;
   const runId = normalizeRunId(config.runId);
+  currentRunId = runId;
   const mod = getAudioCapture();
   if (!mod || !mod.AudioCaptureSession) {
     emitError(runId, "unsupported", "当前环境不支持本机采集");
@@ -448,6 +486,15 @@ export const startRecognition = async (config: RecognitionConfig): Promise<void>
  */
 export const submitPcm = (pcm: Float32Array, runId: string): void => {
   const normalizedRunId = normalizeRunId(runId);
+  if (endedRunIds.has(normalizedRunId)) {
+    recognitionLog.warn(`忽略已结束轮次的 PCM 提交: ${normalizedRunId}`);
+    return;
+  }
+  if (currentRunId !== null && currentRunId !== normalizedRunId) {
+    recognitionLog.warn(`忽略过期轮次的 PCM 提交: ${normalizedRunId}`);
+    return;
+  }
+  currentRunId = normalizedRunId;
   if (!(pcm instanceof Float32Array) || pcm.length === 0) {
     emitError(normalizedRunId, "capture-failed", "渲染进程提交了无效的 PCM");
     return;
@@ -456,10 +503,13 @@ export const submitPcm = (pcm: Float32Array, runId: string): void => {
     emitError(normalizedRunId, "afp-unavailable", "音频指纹库不可用");
     return;
   }
+  activePcmMatch?.abort();
+  const abort = new AbortController();
+  activePcmMatch = abort;
   sessionToken++;
   emit(normalizedRunId, { phase: "capturing" });
   // 渲染进程在采集结束后立即提交，以接收时刻近似整段 PCM 的采集结束时刻
-  void recognizePcm(pcm, sessionToken, Date.now(), normalizedRunId);
+  void recognizePcm(pcm, sessionToken, Date.now(), normalizedRunId, abort);
 };
 
 /**
@@ -469,12 +519,36 @@ export const submitPcm = (pcm: Float32Array, runId: string): void => {
  * @param token - 会话令牌
  * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
  * @param runId - 本轮识别标识
+ * @param abort - 取消匹配请求的控制器
  */
 const recognizePcm = async (
   pcm: Float32Array,
   token: number,
   capturedAt: number,
   runId: string,
+  abort: AbortController,
+): Promise<void> => {
+  try {
+    await runRecognizePcm(pcm, token, capturedAt, runId, abort.signal);
+  } finally {
+    if (activePcmMatch === abort) activePcmMatch = null;
+  }
+};
+
+/**
+ * 识别一段渲染进程提交的 PCM
+ * @param pcm - 8 kHz 单声道样本
+ * @param token - 会话令牌
+ * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
+ * @param runId - 本轮识别标识
+ * @param signal - 取消匹配请求的信号
+ */
+const runRecognizePcm = async (
+  pcm: Float32Array,
+  token: number,
+  capturedAt: number,
+  runId: string,
+  signal: AbortSignal,
 ): Promise<void> => {
   const normalized = normalizeLevel(pcm);
   if (rms(normalized) < SILENCE_RMS_THRESHOLD) {
@@ -492,9 +566,9 @@ const recognizePcm = async (
   const sessionId = randomBytes(8).toString("hex");
   let candidates: RecognitionCandidate[] = [];
   for (const [index, window] of windows.entries()) {
-    if (token !== sessionToken) return;
+    if (token !== sessionToken || signal.aborted) return;
     const fingerprint = await fingerprintPcm(window.pcm);
-    if (token !== sessionToken) return;
+    if (token !== sessionToken || signal.aborted) return;
     if (!fingerprint.ok) {
       emitError(
         runId,
@@ -509,10 +583,11 @@ const recognizePcm = async (
       window.pcm.length / 8000,
       index + 1,
       sessionId,
+      signal,
     );
-    if (token !== sessionToken) return;
+    if (token !== sessionToken || signal.aborted) return;
     if (!match.ok) {
-      emitError(runId, "network", "音频匹配服务不可用");
+      if (match.code !== "aborted") emitError(runId, "network", "音频匹配服务不可用");
       return;
     }
     if (match.songs.length === 0) continue;
@@ -533,8 +608,12 @@ const recognizePcm = async (
 
 /**
  * 取消当前识别
+ * @param runId - 可选轮次标识；与当前轮次不一致的迟到取消会被忽略
  */
-export const cancelRecognition = (): void => {
+export const cancelRecognition = (runId?: string): void => {
+  const normalizedRunId = typeof runId === "string" && runId.trim() ? normalizeRunId(runId) : null;
+  if (normalizedRunId && currentRunId !== null && currentRunId !== normalizedRunId) return;
+  if (normalizedRunId) rememberEndedRunId(normalizedRunId);
   sessionToken++;
   if (activeProgressive) activeProgressive.finished = true;
   finishSession();

@@ -24,6 +24,7 @@ import * as queue from "@/stores/queue";
 import * as fm from "./fm";
 import * as playback from "@/services/playback";
 import * as lyricLoader from "@/services/lyric/loader";
+import { rememberLyricOffset } from "@/services/lyric/offsetCache";
 import * as coverLoader from "@/services/coverLoader";
 import * as abLoop from "@/services/abLoop";
 import * as autoClose from "@/services/autoClose";
@@ -1599,8 +1600,11 @@ export const initPlayer = async (): Promise<void> => {
     (liked) => window.api.player.syncLikeState(liked),
     { immediate: true },
   );
-  window.api.nowPlaying.onLyricOffsetChange(({ offsetMs }) => {
+  window.api.nowPlaying.onLyricOffsetChange(({ trackId, offsetMs }) => {
     status.lyricOffsetMs = offsetMs;
+    if (trackId && media.track?.id === trackId && media.activeLyric) {
+      rememberLyricOffset(trackId, media.activeLyric, offsetMs);
+    }
     media.updateLyricIndex(playback.getCurrentTime() + offsetMs);
   });
   // 获取歌曲偏移

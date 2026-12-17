@@ -5,7 +5,6 @@ import type {
   RecognitionEvent,
   RecognitionSource,
 } from "@shared/types/recognition";
-import type { AudioRecognitionMatch } from "@/apis/audio-recognition/netease";
 import { songsByIds } from "@/apis/song/netease";
 import {
   captureMicrophone,
@@ -22,6 +21,13 @@ export type AudioRecognitionFailure =
   "" | "unsupported" | "permission" | "noAudio" | "capture" | "fingerprint" | "network";
 
 const MAX_DURATION_SECONDS = 16;
+
+/** 听歌识曲候选及其在歌曲中的匹配位置 */
+export interface AudioRecognitionMatch {
+  track: Track;
+  /** 录音片段起点在候选歌曲中的位置（毫秒） */
+  startTime: number | null;
+}
 
 /** 带实时歌词时间锚点的听歌识曲候选 */
 export interface AudioRecognitionResult extends AudioRecognitionMatch {
@@ -176,6 +182,9 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
       if (token !== runToken || signal.aborted) return;
       const pcm = await handle.stop();
       if (token !== runToken || signal.aborted) return;
+      // 采集已结束，进入匹配阶段并保留 activeRunId 以接收结果或取消
+      releaseCapture();
+      phase.value = "matching";
       await window.api.recognition.submitPcm(pcm, runId);
     } catch (reason) {
       if (token !== runToken || signal.aborted) return;
@@ -234,13 +243,14 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
   /** 停止当前识别 */
   const stop = (): void => {
     runToken += 1;
+    const runId = activeRunId;
     activeRunId = null;
     releaseCapture();
     const controller = micAbort;
     micAbort = null;
     controller?.abort();
     resumeMicPlayback();
-    void window.api.recognition.cancel();
+    void window.api.recognition.cancel(runId ?? undefined);
     phase.value = "idle";
     failure.value = "";
     error.value = "";

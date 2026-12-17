@@ -17,6 +17,7 @@ import {
   type ResolvedLyric,
 } from "@/services/lyric/resolve";
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
+import { getLyricOffset } from "@/services/lyric/offsetCache";
 import { openExternal } from "@/utils/url";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
 import { useFavorite } from "@/composables/useFavorite";
@@ -57,6 +58,25 @@ let loadToken = 0;
 let timelineRafId = 0;
 let lastDisplayedSecond = -1;
 
+/** 判断候选歌词经显示解析与排除规则后是否仍有可展示的有效行 */
+const isDisplayableLyric = (lyric: ResolvedLyric): boolean => {
+  try {
+    return (
+      parseLyricForDisplay({
+        source: lyric.source,
+        input: lyric.input,
+        track: props.result.track,
+      }).lines.length > 0
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** 仅保留可展示的候选歌词，无效候选不覆盖已有内容 */
+const pickDisplayableLyric = (lyric: ResolvedLyric | null): ResolvedLyric | null =>
+  lyric && isDisplayableLyric(lyric) ? lyric : null;
+
 /** 解析识曲候选的最终歌词，与全屏播放共用来源偏好、插件与 TTML 升级流程 */
 const resolveRecognitionLyric = async (
   track: AudioRecognitionResult["track"],
@@ -65,20 +85,21 @@ const resolveRecognitionLyric = async (
   /** 按格式优先级渐进展示候选，与全屏播放的抢占逻辑一致 */
   const showCandidate = (lyric: ResolvedLyric): void => {
     if (!isCurrent()) return;
+    if (!isDisplayableLyric(lyric)) return;
     const current = activeLyric.value;
     if (current && !isBetterFormat(lyric.source.format, current.source.format)) return;
     if (current === lyric) return;
     activeLyric.value = lyric;
     void processLyric(lyric);
   };
-  const userLyric = await resolveUserLyric(track);
+  const userLyric = pickDisplayableLyric(await resolveUserLyric(track));
   if (!isCurrent()) return null;
   if (userLyric) {
     showCandidate(userLyric);
     return userLyric;
   }
   if (track.source === "plugin") {
-    const plugin = await resolvePluginLyric(track);
+    const plugin = pickDisplayableLyric(await resolvePluginLyric(track));
     if (!isCurrent()) return null;
     if (plugin) showCandidate(plugin);
     return plugin;
@@ -86,36 +107,42 @@ const resolveRecognitionLyric = async (
   const pluginTask = isPluginLyricPreferred() ? resolvePluginLyric(track) : null;
   let base: ResolvedLyric | null = null;
   if (track.source === "streaming") {
-    base = await resolveStreamingByPreference(track, {
-      shouldContinue: isCurrent,
-      onCandidate: showCandidate,
-    });
+    base = pickDisplayableLyric(
+      await resolveStreamingByPreference(track, {
+        shouldContinue: isCurrent,
+        onCandidate: showCandidate,
+      }),
+    );
   } else if (isPlatform(track.source)) {
     const online = await resolveOnlineByPreference(track, {
       shouldContinue: isCurrent,
       onCandidate: showCandidate,
     });
-    base = online ? { source: online.source, input: online.input } : null;
+    base = pickDisplayableLyric(online ? { source: online.source, input: online.input } : null);
   } else if (track.source === "local") {
-    base = await resolveLocalExternalLyrics(track);
+    base = pickDisplayableLyric(await resolveLocalExternalLyrics(track));
   }
   if (!isCurrent()) return null;
   if (pluginTask) {
-    const plugin = await pluginTask;
+    const plugin = pickDisplayableLyric(await pluginTask);
     if (!isCurrent()) return null;
-    if (plugin && isBetterFormat(plugin.source.format, base?.source.format ?? null)) base = plugin;
+    if (plugin && (!base || isBetterFormat(plugin.source.format, base.source.format))) {
+      base = plugin;
+    }
   } else if (!base) {
-    const plugin = await resolvePluginLyric(track);
+    const plugin = pickDisplayableLyric(await resolvePluginLyric(track));
     if (!isCurrent()) return null;
     if (plugin) base = plugin;
   }
   if (!base) return null;
   showCandidate(base);
   if (base.source.source === "online" && base.source.format !== "ttml" && !base.pinned) {
-    const ttml = await resolveTTMLOverlay(track, {
-      format: base.source.format,
-      content: base.input.content,
-    });
+    const ttml = pickDisplayableLyric(
+      await resolveTTMLOverlay(track, {
+        format: base.source.format,
+        content: base.input.content,
+      }),
+    );
     if (!isCurrent()) return null;
     if (ttml && isBetterFormat(ttml.source.format, base.source.format)) {
       base = ttml;
@@ -129,13 +156,9 @@ const lyricAuthors = ref<string[]>([]);
 const activeLyric = shallowRef<ResolvedLyric | null>(null);
 let renderToken = 0;
 
-/** 歌词偏移存储键中的歌词源标识，与主进程 nowPlaying 保持一致 */
-const lyricOffsetSourceKey = (source: ResolvedLyric["source"]): string =>
-  source.source === "online" && source.platform ? `online:${source.platform}` : source.source;
-
 /**
  * 当前候选的歌词偏移：正在播放的曲目沿用实时偏移，
- * 其余候选按自身曲目与已解析歌词源读取持久化偏移，避免套用当前播放曲目的偏移
+ * 其余候选优先读取按歌曲与歌词源同步的偏移缓存，缺失时回退持久化配置
  */
 const candidateLyricOffset = computed(() => {
   const currentTrack = props.result.track;
@@ -149,9 +172,7 @@ const candidateLyricOffset = computed(() => {
   }
   const source = activeLyric.value?.source;
   if (!source) return 0;
-  return (
-    settings.system.player.lyricOffsets[`${currentTrack.id}|${lyricOffsetSourceKey(source)}`] ?? 0
-  );
+  return getLyricOffset(currentTrack.id, source, settings.system.player.lyricOffsets);
 });
 
 /** 为当前候选加载并解析歌词，与全屏播放共用解析与增强管线 */
@@ -167,48 +188,62 @@ const loadLyric = async (): Promise<void> => {
   } catch {
     // 歌词预览失败不影响识曲候选本身
   } finally {
-    if (token === loadToken) lyricLoading.value = false;
+    // 已有首个候选时保持加载态，等首版歌词处理完成后再结束
+    if (token === loadToken && !activeLyric.value) lyricLoading.value = false;
   }
 };
 
 /** 把已解析的歌词按简繁与 AI 增强设置生成展示版本 */
 const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
   const token = ++renderToken;
-  const { source, input } = resolved;
-  const parsed = parseLyricForDisplay({ source, input, track: props.result.track });
-  const baseLines = parsed.lines;
-  lyricAuthors.value = parsed.authors;
-  const { locale, lyric: lyricSettings } = settings;
-  const cjkMode = lyricSettings.cjkTransform;
-  const needsCjkTransform = cjkMode !== "none";
-  const enhancementRequest = buildLyricEnhancementRequest(
-    baseLines,
-    source,
-    props.result.track,
-    locale,
-    lyricSettings.llmTranslation,
-    lyricSettings.pronunciationOptimization,
-    lyricSettings.pronunciationGranularity,
-    lyricSettings.llmRuby,
-  );
-  const enhancement = enhancementRequest
-    ? window.api.lyricEnhancement.enhance(enhancementRequest).catch(() => null)
-    : null;
-  const transformed = needsCjkTransform
-    ? await applyLyricCjkTransform(baseLines, cjkMode)
-    : baseLines;
-  if (token !== renderToken) return;
-  lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
-  lyricLines.value = transformed;
-  lyricLoading.value = false;
-  if (!enhancement) return;
-  const result = await enhancement;
-  if (!result || token !== renderToken) return;
-  const enhanced = needsCjkTransform
-    ? await applyLyricCjkTransform(result.lines, cjkMode)
-    : result.lines;
-  if (token !== renderToken) return;
-  lyricLines.value = enhanced;
+  let baseReady = false;
+  try {
+    const { source, input } = resolved;
+    const parsed = parseLyricForDisplay({ source, input, track: props.result.track });
+    const baseLines = parsed.lines;
+    lyricAuthors.value = parsed.authors;
+    const { locale, lyric: lyricSettings } = settings;
+    const cjkMode = lyricSettings.cjkTransform;
+    const needsCjkTransform = cjkMode !== "none";
+    const enhancementRequest = buildLyricEnhancementRequest(
+      baseLines,
+      source,
+      props.result.track,
+      locale,
+      lyricSettings.llmTranslation,
+      lyricSettings.pronunciationOptimization,
+      lyricSettings.pronunciationGranularity,
+      lyricSettings.llmRuby,
+    );
+    const enhancement = enhancementRequest
+      ? window.api.lyricEnhancement.enhance(enhancementRequest).catch(() => null)
+      : null;
+    let transformed = baseLines;
+    if (needsCjkTransform) {
+      try {
+        transformed = await applyLyricCjkTransform(baseLines, cjkMode);
+      } catch {
+        transformed = baseLines;
+      }
+    }
+    if (token !== renderToken) return;
+    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
+    lyricLines.value = transformed;
+    lyricLoading.value = false;
+    baseReady = true;
+    if (!enhancement) return;
+    const result = await enhancement;
+    if (!result || token !== renderToken) return;
+    const enhanced = needsCjkTransform
+      ? await applyLyricCjkTransform(result.lines, cjkMode)
+      : result.lines;
+    if (token !== renderToken) return;
+    lyricLines.value = enhanced;
+  } catch {
+    // 歌词解析或增强失败时保留现有内容，避免加载态无法结束
+  } finally {
+    if (!baseReady && token === renderToken) lyricLoading.value = false;
+  }
 };
 
 const handleEnhancementChanged = (): void => {
@@ -572,12 +607,13 @@ const goAlbum = (): void => {
               </span>
               <template v-for="(author, idx) in lyricAuthors" :key="author">
                 <span v-if="idx > 0" class="mx-0.5 text-on-surface-variant/30">,</span>
-                <span
-                  class="ml-1 cursor-pointer rounded-md px-1.5 py-0.5 text-on-surface-variant/50 transition-all duration-200 hover:bg-on-surface/10 hover:text-on-surface active:scale-95"
-                  @click.stop="openExternal(`https://github.com/${author}`)"
+                <a
+                  :href="`https://github.com/${author}`"
+                  class="pointer-events-auto ml-1 cursor-pointer rounded-md px-1.5 py-0.5 text-on-surface-variant/50 transition-all duration-200 hover:bg-on-surface/10 hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/55 active:scale-95"
+                  @click.prevent.stop="openExternal(`https://github.com/${author}`)"
                 >
                   {{ "@" + author }}
-                </span>
+                </a>
               </template>
             </div>
           </template>

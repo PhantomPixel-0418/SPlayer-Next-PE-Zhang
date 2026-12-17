@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JsCaptureEvent } from "@splayer/audio-capture";
 import type { RecognitionEvent } from "@shared/types/recognition";
-import { cancelRecognition, startRecognition } from "./session";
+import { cancelRecognition, startRecognition, submitPcm } from "./session";
 
 const mocks = vi.hoisted(() => ({
   permission: vi.fn<() => Promise<boolean>>(),
@@ -19,13 +19,17 @@ const mocks = vi.hoisted(() => ({
       durationSec: number,
       times: number,
       sessionId: string,
-    ) => Promise<{
-      ok: true;
-      songs: {
-        song: { id: number; name: string; artists: { name: string }[] };
-        startTime?: number;
-      }[];
-    }>
+      signal?: AbortSignal,
+    ) => Promise<
+      | {
+          ok: true;
+          songs: {
+            song: { id: number; name: string; artists: { name: string }[] };
+            startTime?: number;
+          }[];
+        }
+      | { ok: false; code: "network" | "aborted" }
+    >
   >(),
 }));
 vi.mock("electron", () => ({ systemPreferences: { askForMediaAccess: mocks.permission } }));
@@ -185,4 +189,117 @@ it("指纹生成失败时停止原生采集并报告错误", async () => {
     },
     false,
   );
+});
+
+it("取消识别时中止进行中的匹配请求且忽略迟到结果", async () => {
+  const pendingMatch = Promise.withResolvers<Awaited<ReturnType<typeof mocks.matchAudio>>>();
+  mocks.matchAudio.mockReturnValueOnce(pendingMatch.promise);
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledOnce();
+  const signal = mocks.matchAudio.mock.calls[0]![4];
+  expect(signal?.aborted).toBe(false);
+
+  cancelRecognition();
+  expect(signal?.aborted).toBe(true);
+  pendingMatch.resolve({
+    ok: true,
+    songs: [{ song: { id: 9, name: "歌曲", artists: [] }, startTime: 10_000 }],
+  });
+  await flushMicrotasks();
+  const doneCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  expect(doneCalls).toHaveLength(0);
+});
+
+it("分块模式 done 携带完整录音时只追加尾部样本", async () => {
+  mocks.matchAudio.mockResolvedValue({ ok: true, songs: [] });
+  await startRecognition({ runId: "long-run", source: "system", durationMs: 16_000 });
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "done", data: pcmChunk(52_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledTimes(2);
+  expect(mocks.matchAudio.mock.calls.map((call) => call[1])).toEqual([3, 6]);
+});
+
+it("负数 startTime 保留为未知位置", async () => {
+  mocks.matchAudio.mockResolvedValueOnce({
+    ok: true,
+    songs: [{ song: { id: 10, name: "歌曲", artists: [] }, startTime: -1 }],
+  });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(doneEvent().candidates?.[0]).toMatchObject({ startTime: null, positionAtResult: null });
+});
+
+it("麦克风提交的负数 startTime 也保留为未知位置且事件携带本轮 runId", async () => {
+  mocks.matchAudio.mockResolvedValueOnce({
+    ok: true,
+    songs: [{ song: { id: 11, name: "歌曲", artists: [] }, startTime: -1 }],
+  });
+  submitPcm(new Float32Array(24_000).fill(0.1), "mic-negative-run");
+  await flushMicrotasks();
+  expect(doneEvent().runId).toBe("mic-negative-run");
+  expect(doneEvent().candidates?.[0]).toMatchObject({ startTime: null, positionAtResult: null });
+});
+
+it("过期轮次的取消与 PCM 提交不会中断当前识别", async () => {
+  await startRecognition(system);
+  cancelRecognition("stale-cancel-run");
+  submitPcm(new Float32Array(24_000).fill(0.1), "stale-pcm-run");
+  await flushMicrotasks();
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  expect(mocks.matchAudio).not.toHaveBeenCalled();
+
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledOnce();
+  expect(doneEvent().runId).toBe(system.runId);
+});
+
+it("取消麦克风轮次后迟到的 PCM 提交被忽略", () => {
+  cancelRecognition("cancelled-mic-run");
+  mocks.broadcast.mockClear();
+  submitPcm(new Float32Array(24_000).fill(0.1), "cancelled-mic-run");
+  expect(mocks.matchAudio).not.toHaveBeenCalled();
+  expect(mocks.broadcast).not.toHaveBeenCalled();
+});
+
+it("已有成功空结果后出现网络失败时终态报告网络错误", async () => {
+  mocks.matchAudio
+    .mockResolvedValueOnce({ ok: true, songs: [] })
+    .mockResolvedValueOnce({ ok: false, code: "network" });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledTimes(2);
+
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  const errorCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "error",
+  );
+  expect(errorCalls).toHaveLength(1);
+  expect(errorCalls[0]![1]).toMatchObject({
+    runId: system.runId,
+    phase: "error",
+    error: { code: "network" },
+  });
+  const doneCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  expect(doneCalls).toHaveLength(0);
 });

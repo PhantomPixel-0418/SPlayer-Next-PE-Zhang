@@ -861,8 +861,11 @@ const api = {
      * @param config - 采集来源、时长与轮次标识
      */
     start: (config: RecognitionConfig) => ipcRenderer.invoke("recognition:start", config),
-    /** 取消当前识别 */
-    cancel: () => ipcRenderer.invoke("recognition:cancel"),
+    /**
+     * 取消当前识别
+     * @param runId - 可选轮次标识，主进程据此忽略过期取消
+     */
+    cancel: (runId?: string) => ipcRenderer.invoke("recognition:cancel", runId),
     /**
      * 提交渲染进程采集的麦克风 PCM（macOS/Linux 路径）
      * @param pcm - 8 kHz 单声道样本

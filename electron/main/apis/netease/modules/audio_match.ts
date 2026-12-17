@@ -35,7 +35,10 @@ const audioMatch: NeteaseModule = (query, request) => {
 
   const duration = Math.min(16, Math.max(1, Math.round(Number(query.duration) || 4)));
   const times = Math.min(5, Math.max(1, Math.round(Number(query.times) || 1)));
-  const option = createOption({ ...query, ua: OFFICIAL_PC_USER_AGENT }, "eapi");
+  const option = createOption(
+    { ...query, ua: OFFICIAL_PC_USER_AGENT, anonymous: true, retry: false },
+    "eapi",
+  );
 
   return request(
     "/api/music/audio/match",

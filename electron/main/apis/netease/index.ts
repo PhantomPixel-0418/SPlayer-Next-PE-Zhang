@@ -356,9 +356,12 @@ export const ensureNeteaseAnonymousSession = async (): Promise<void> => {
 export const callNetease = async (
   name: string,
   params: Record<string, unknown> = {},
+  requestOptions: { signal?: AbortSignal } = {},
 ): Promise<{ status: number; body: any }> => {
   /** 显式刷新仍然写入最新结果，只跳过读取，避免旧缓存继续被普通请求命中 */
   const { _noCache, _expectedUserId, ...callParams } = params;
+  const isAnonymous = name === "audio_match";
+  if (!isAnonymous) delete callParams.anonymous;
   const bypassCache = _noCache === true;
   const expectedUserId = Number(_expectedUserId);
   const hasExpectedAccount = Number.isFinite(expectedUserId) && expectedUserId > 0;
@@ -399,16 +402,26 @@ export const callNetease = async (
     name.startsWith("captcha") ||
     name === "logout" ||
     name === "register_anonimous";
-  const { signal } = accountController;
-  if (!isSessionEndpoint && !SESSIONLESS.has(name) && callParams.cookie === undefined) {
+  const signal = isAnonymous
+    ? requestOptions.signal
+    : requestOptions.signal
+      ? AbortSignal.any([accountController.signal, requestOptions.signal])
+      : accountController.signal;
+  signal?.throwIfAborted();
+  if (
+    !isSessionEndpoint &&
+    !isAnonymous &&
+    !SESSIONLESS.has(name) &&
+    callParams.cookie === undefined
+  ) {
     await ensureNeteaseAnonymousSession();
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     /** 等待匿名会话期间凭据可能被替换，读取凭据前再次确认发起账号 */
     if (hasExpectedAccount && !(await ensureExpectedAccount(expectedUserId))) {
       return sessionConflict();
     }
   }
-  const session = loadSession();
+  const session: Record<string, string> = isAnonymous ? {} : loadSession();
 
   const cacheable = !rawPath && !NON_CACHEABLE.has(name);
   const cacheKey = cacheable ? buildCacheKey(name, callParams) : "";
@@ -427,27 +440,30 @@ export const callNetease = async (
 
   const query: Query = {
     ...callParams,
-    cookie:
-      typeof callParams.cookie === "string"
+    cookie: isAnonymous
+      ? {}
+      : typeof callParams.cookie === "string"
         ? cookieToJson(callParams.cookie)
         : (callParams.cookie as Record<string, string> | undefined) || { ...session },
   };
 
-  if (store.get("system.neteaseRealIp") && query.realIP === undefined) {
+  if (!isAnonymous && store.get("system.neteaseRealIp") && query.realIP === undefined) {
     query.realIP = sessionRealIp();
   }
 
-  const requestSessionVersion = sessionVersion;
+  const requestSessionVersion = isAnonymous ? -1 : sessionVersion;
   const res = await fn(query, (uri, data, options) =>
     createRequest(uri, data, { ...options, signal }),
   ).catch((error: unknown) => {
-    signal.throwIfAborted();
-    if (session.MUSIC_U !== loadSession().MUSIC_U) throw new Error("平台凭据已更新，请重试");
+    signal?.throwIfAborted();
+    if (!isAnonymous && session.MUSIC_U !== loadSession().MUSIC_U) {
+      throw new Error("平台凭据已更新，请重试");
+    }
     throw error;
   });
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   /** 旧会话的响应不能覆盖登出或切换账号后的凭据与缓存 */
-  if (requestSessionVersion !== sessionVersion) {
+  if (!isAnonymous && requestSessionVersion !== sessionVersion) {
     return { status: res.status, body: res.body };
   }
 

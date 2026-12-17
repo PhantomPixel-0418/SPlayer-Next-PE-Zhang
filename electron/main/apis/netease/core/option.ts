@@ -23,6 +23,10 @@ export interface Query {
   domain?: string;
   /** 强制附加 anti-cheat token */
   checkToken?: string | boolean;
+  /** 使用隔离的匿名设备身份，不携带登录态与全局匿名凭据 */
+  anonymous?: boolean;
+  /** 禁止请求层自动重试 */
+  retry?: false;
   /** 其他可选参数 */
   [key: string]: unknown;
 }
@@ -48,6 +52,8 @@ export const createOption = (
   e_r: query.e_r,
   domain: query.domain || "",
   checkToken: query.checkToken || checkToken,
+  anonymous: query.anonymous === true ? true : undefined,
+  retry: query.retry === false ? false : undefined,
 });
 
 /**

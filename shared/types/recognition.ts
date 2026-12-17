@@ -69,7 +69,7 @@ export interface RecognitionConfig {
 export interface RecognitionApi {
   isSupported: () => Promise<boolean>;
   start: (config: RecognitionConfig) => Promise<unknown>;
-  cancel: () => Promise<unknown>;
+  cancel: (runId?: string) => Promise<unknown>;
   submitPcm: (pcm: Float32Array, runId: string) => Promise<unknown>;
   onEvent: (callback: (event: RecognitionEvent) => void) => () => void;
 }

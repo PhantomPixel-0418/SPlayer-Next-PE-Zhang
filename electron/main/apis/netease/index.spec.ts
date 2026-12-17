@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   album_sub: vi.fn(),
   playlist_subscribe: vi.fn(),
   playlist_tracks: vi.fn(),
+  audio_match: vi.fn(),
   getSessionCookies: vi.fn(() => ({ MUSIC_U: "test-session" })),
   saveSessionCookies: vi.fn(),
   clearSessionCookies: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock("./modules", () => ({
     album_sub: api.album_sub,
     playlist_subscribe: api.playlist_subscribe,
     playlist_tracks: api.playlist_tracks,
+    audio_match: api.audio_match,
   },
 }));
 
@@ -97,6 +99,37 @@ describe("平台主进程缓存与会话", () => {
       "netease",
       expect.objectContaining({ sdkState: "current" }),
     );
+  });
+
+  it("匿名请求不继承登录凭据，也不因账号切换中止", async () => {
+    let finish!: (value: ReturnType<typeof response>) => void;
+    api.audio_match.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = callNetease("audio_match", { audioFP: "fp", anonymous: true });
+
+    expect(api.audio_match).toHaveBeenCalledWith(
+      expect.objectContaining({ audioFP: "fp", anonymous: true, cookie: {} }),
+      expect.any(Function),
+    );
+    setNeteaseCookies({ MUSIC_U: "other-account" });
+    finish(response(200));
+
+    await expect(pending).resolves.toMatchObject({ status: 200, body: { code: 200 } });
+  });
+
+  it("仅 audio_match 允许匿名隔离，其他端点忽略 anonymous 并使用登录态", async () => {
+    await callNetease("login_status", { anonymous: true });
+
+    expect(api.login_status).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cookie: expect.objectContaining({ MUSIC_U: "test-session" }),
+      }),
+      expect.any(Function),
+    );
+    expect(api.login_status.mock.calls[0]?.[0]).not.toHaveProperty("anonymous");
   });
 
   it("NCBL 上报每次都发送，不能缓存重复播放的相同参数", async () => {
