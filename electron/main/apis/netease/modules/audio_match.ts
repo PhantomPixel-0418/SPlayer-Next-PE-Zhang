@@ -5,6 +5,7 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { EAPI_DOMAIN } from "../core/config";
 import { createOption } from "../core/option";
 import type { NeteaseModule } from "../core/types";
 
@@ -35,8 +36,14 @@ const audioMatch: NeteaseModule = (query, request) => {
 
   const duration = Math.min(16, Math.max(1, Math.round(Number(query.duration) || 4)));
   const times = Math.min(5, Math.max(1, Math.round(Number(query.times) || 1)));
+  // 固定官方 EAPI 域名与匿名加密传输，忽略调用方传入的域名或网页客户端覆盖
   const option = createOption(
-    { ...query, ua: OFFICIAL_PC_USER_AGENT, anonymous: true, retry: false },
+    {
+      domain: EAPI_DOMAIN,
+      ua: OFFICIAL_PC_USER_AGENT,
+      anonymous: true,
+      retry: false,
+    },
     "eapi",
   );
 

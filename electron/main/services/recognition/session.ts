@@ -364,14 +364,14 @@ const drainAttempts = async (state: ProgressiveSession): Promise<void> => {
 const finalizeProgressive = (state: ProgressiveSession): void => {
   if (state.finished) return;
   state.finished = true;
-  if (state.lastError === "network") {
-    emitError(state.runId, "network", "音频匹配服务不可用");
-    return;
-  }
   if (state.successfulAttempts > 0) {
     recognitionLog.info("识别完成，没有匹配到歌曲");
     emit(state.runId, { phase: "done", candidates: [] });
     finishSession();
+    return;
+  }
+  if (state.lastError === "network") {
+    emitError(state.runId, "network", "音频匹配服务不可用");
     return;
   }
   emitError(state.runId, "silent-input", "没有采集到有效声音，请检查音频输出");

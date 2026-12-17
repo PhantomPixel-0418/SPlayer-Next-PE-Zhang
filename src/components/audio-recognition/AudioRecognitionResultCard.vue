@@ -134,17 +134,23 @@ const resolveRecognitionLyric = async (
     if (!isCurrent()) return null;
     if (plugin) base = plugin;
   }
-  if (!base) return null;
-  showCandidate(base);
-  if (base.source.source === "online" && base.source.format !== "ttml" && !base.pinned) {
+  if (base) showCandidate(base);
+  const shouldTryTTML =
+    !base || (base.source.source === "online" && base.source.format !== "ttml" && !base.pinned);
+  if (shouldTryTTML) {
     const ttml = pickDisplayableLyric(
-      await resolveTTMLOverlay(track, {
-        format: base.source.format,
-        content: base.input.content,
-      }),
+      await resolveTTMLOverlay(
+        track,
+        base
+          ? {
+              format: base.source.format,
+              content: base.input.content,
+            }
+          : null,
+      ),
     );
     if (!isCurrent()) return null;
-    if (ttml && isBetterFormat(ttml.source.format, base.source.format)) {
+    if (ttml && (!base || isBetterFormat(ttml.source.format, base.source.format))) {
       base = ttml;
       showCandidate(ttml);
     }
@@ -227,7 +233,7 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
       }
     }
     if (token !== renderToken) return;
-    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
+    lyricInitialTime.value = getLyricTime();
     lyricLines.value = transformed;
     lyricLoading.value = false;
     baseReady = true;
@@ -353,8 +359,11 @@ const getTimelineCurrentTime = (): number | null => {
   return total > 0 ? Math.min(position, total) : position;
 };
 
-/** 读取叠加候选歌词偏移后的时间 */
-const getLyricTime = (): number => (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
+/** 读取叠加候选歌词偏移后的时间；没有播放位置时偏移不生效，从 0 开始 */
+const getLyricTime = (): number => {
+  const currentTime = getTimelineCurrentTime();
+  return currentTime === null ? 0 : currentTime + candidateLyricOffset.value;
+};
 
 /** 歌词引擎当前是否已应用过有效的播放位置 */
 let lyricHasTimelineTime = false;
@@ -369,7 +378,7 @@ const syncTimeline = (force = false, seek = false): void => {
     lastDisplayedSecond = -1;
     // 从有位置的候选切到无位置候选时把歌词引擎重置回起点，避免停留在旧位置
     if (lyricHasTimelineTime || seek) {
-      lyricRef.value?.setCurrentTime(offset, true);
+      lyricRef.value?.setCurrentTime(0, true);
       lyricHasTimelineTime = false;
     }
     return;
@@ -459,7 +468,7 @@ watch(candidateLyricOffset, () => {
 watch(
   () => settings.lyric.engine,
   () => {
-    lyricInitialTime.value = (getTimelineCurrentTime() ?? 0) + candidateLyricOffset.value;
+    lyricInitialTime.value = getLyricTime();
     nextTick(() => syncEngineActivity(true));
   },
 );

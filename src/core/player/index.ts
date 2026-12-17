@@ -1600,10 +1600,10 @@ export const initPlayer = async (): Promise<void> => {
     (liked) => window.api.player.syncLikeState(liked),
     { immediate: true },
   );
-  window.api.nowPlaying.onLyricOffsetChange(({ trackId, offsetMs }) => {
+  window.api.nowPlaying.onLyricOffsetChange(({ trackId, source, offsetMs }) => {
     status.lyricOffsetMs = offsetMs;
-    if (trackId && media.track?.id === trackId && media.activeLyric) {
-      rememberLyricOffset(trackId, media.activeLyric, offsetMs);
+    if (trackId && source) {
+      rememberLyricOffset(trackId, source, offsetMs);
     }
     media.updateLyricIndex(playback.getCurrentTime() + offsetMs);
   });

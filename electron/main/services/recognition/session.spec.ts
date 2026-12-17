@@ -275,7 +275,7 @@ it("取消麦克风轮次后迟到的 PCM 提交被忽略", () => {
   expect(mocks.broadcast).not.toHaveBeenCalled();
 });
 
-it("已有成功空结果后出现网络失败时终态报告网络错误", async () => {
+it("已有成功空结果后出现网络失败时仍返回空结果", async () => {
   mocks.matchAudio
     .mockResolvedValueOnce({ ok: true, songs: [] })
     .mockResolvedValueOnce({ ok: false, code: "network" });
@@ -286,6 +286,31 @@ it("已有成功空结果后出现网络失败时终态报告网络错误", asyn
   onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
   await flushMicrotasks();
   expect(mocks.matchAudio).toHaveBeenCalledTimes(2);
+
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  const errorCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "error",
+  );
+  expect(errorCalls).toHaveLength(0);
+  const doneCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  expect(doneCalls).toHaveLength(1);
+  expect(doneCalls[0]![1]).toMatchObject({
+    runId: system.runId,
+    phase: "done",
+    candidates: [],
+  });
+});
+
+it("所有尝试都网络失败时终态报告网络错误", async () => {
+  mocks.matchAudio.mockResolvedValue({ ok: false, code: "network" });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledOnce();
 
   onEvent({ eventType: "done" });
   await flushMicrotasks();
