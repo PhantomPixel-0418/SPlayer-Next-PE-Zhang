@@ -10,7 +10,6 @@ import {
 import { extname } from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import { sendToMain } from "@main/utils/broadcast";
-import { isWindowShown } from "@main/utils/windowVisibility";
 import { readFileAutoEncoding } from "@main/utils/encoding";
 import { wsBroadcast } from "@main/server/broadcast";
 import { toCacheUrl } from "@main/utils/protocol";
@@ -256,9 +255,8 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
           type: "position",
           data: { position: posMs, duration: durMs },
         };
-        // 主窗口隐藏或最小化时跳过高频推送
-        const mainWindow = getMainWindow();
-        if (mainWindow && isWindowShown(mainWindow)) sendToMain("player:event", positionEvent);
+        // 主窗口隐藏时跳过高频推送
+        if (getMainWindow()?.isVisible()) sendToMain("player:event", positionEvent);
         wsBroadcast(positionEvent);
         mediaService.setTimeline({ currentMs: posMs, totalMs: durMs });
         nowPlaying.onPosition(posMs, true);
@@ -300,8 +298,7 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
       }
       case "fftData": {
         const fftEvent = { type: "fftData", data: event.fftData ?? { ldata: [], rdata: [] } };
-        const mainWindow = getMainWindow();
-        if (mainWindow && isWindowShown(mainWindow)) sendToMain("player:event", fftEvent);
+        if (getMainWindow()?.isVisible()) sendToMain("player:event", fftEvent);
         wsBroadcast(fftEvent);
         break;
       }

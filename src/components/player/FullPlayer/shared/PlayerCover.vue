@@ -20,7 +20,7 @@ const active = computed(
   () => status.isPlayerExpanded && visibility.value === "visible" && focused.value,
 );
 const keepCover = computed(
-  () => visibility.value === "visible" && (status.isPlayerExpanded || playerVisible.value),
+  () => status.isPlayerExpanded || (playerVisible.value && visibility.value === "visible"),
 );
 const { poster, video, rejectVideo } = useCoverArtwork(active);
 
@@ -112,14 +112,8 @@ watch(
       if (displayed.value.trackKey) displayed.value = { trackKey: "", id: ++layerId };
       return;
     }
-    if (previous[3] === false) {
-      // 从底栏重新展开或窗口从隐藏恢复时使用当前曲目，不重放收起期间的切歌
-      discardIncoming();
-      displayed.value = { ...poster.value, id: ++layerId };
-      return;
-    }
     if (visible && previous[2] === false) {
-      // 播放器从收起切换为展开时重新取当前封面
+      // 从底栏重新展开时使用当前曲目，不重放播放器收起期间的切歌
       discardIncoming();
       displayed.value = { ...poster.value, id: ++layerId };
       return;

@@ -18,7 +18,6 @@ const props = defineProps<{
 const media = useMediaStore();
 const settings = useSettingsStore();
 const status = useStatusStore();
-const visibility = useDocumentVisibility();
 
 const bgType = computed(() => settings.player.playerBgType as string);
 
@@ -69,51 +68,44 @@ let currentLayerIndex = 0;
 let preloadImg: HTMLImageElement | null = null;
 let switchToken = 0;
 
-watch(
-  [() => media.track?.cover, () => status.isPlayerExpanded, () => props.visible, visibility],
-  ([newCover, expanded, visible, visibilityState]) => {
-    // 收起动画期间保留现有图层；隐藏或收起完成后中止预加载，不再解码封面
-    if (!visible || visibilityState !== "visible" || !expanded) {
-      switchToken++;
-      if (preloadImg) {
-        preloadImg.src = "";
-        preloadImg = null;
-      }
+watch([() => media.track?.cover, () => status.isPlayerExpanded], ([newCover, expanded]) => {
+  const targetCover = newCover || DEFAULT_COVER;
+  // 先使旧预加载失效并清理，避免快速 A→B→A 时旧解码回调把背景切回 B
+  const token = ++switchToken;
+  if (preloadImg) {
+    preloadImg.src = "";
+    preloadImg = null;
+  }
+  // 相同不切换
+  if (blurLayers[currentLayerIndex].src === targetCover) return;
+  const nextIndex = currentLayerIndex === 0 ? 1 : 0;
+  const switchLayer = (src: string) => {
+    if (token !== switchToken) return;
+    preloadImg = null;
+    // 收起时直接替换当前图层，避免下次展开残留旧封面
+    if (!expanded) {
+      blurLayers[currentLayerIndex].src = src;
       return;
     }
-    const targetCover = newCover || DEFAULT_COVER;
-    // 先使旧预加载失效并清理，避免快速 A→B→A 时旧解码回调把背景切回 B
-    const token = ++switchToken;
-    if (preloadImg) {
-      preloadImg.src = "";
-      preloadImg = null;
-    }
-    // 相同不切换
-    if (blurLayers[currentLayerIndex].src === targetCover) return;
-    const nextIndex = currentLayerIndex === 0 ? 1 : 0;
-    const switchLayer = (src: string) => {
+    blurLayers[nextIndex].src = src;
+    nextTick(() => {
       if (token !== switchToken) return;
-      preloadImg = null;
-      blurLayers[nextIndex].src = src;
-      nextTick(() => {
+      requestAnimationFrame(() => {
         if (token !== switchToken) return;
-        requestAnimationFrame(() => {
-          if (token !== switchToken) return;
-          blurLayers[nextIndex].active = true;
-          blurLayers[currentLayerIndex].active = false;
-          currentLayerIndex = nextIndex;
-        });
+        blurLayers[nextIndex].active = true;
+        blurLayers[currentLayerIndex].active = false;
+        currentLayerIndex = nextIndex;
       });
-    };
-    const img = new Image();
-    preloadImg = img;
-    img.src = targetCover;
-    img
-      .decode()
-      .then(() => switchLayer(targetCover))
-      .catch(() => switchLayer(DEFAULT_COVER));
-  },
-);
+    });
+  };
+  const img = new Image();
+  preloadImg = img;
+  img.src = targetCover;
+  img
+    .decode()
+    .then(() => switchLayer(targetCover))
+    .catch(() => switchLayer(DEFAULT_COVER));
+});
 
 onBeforeUnmount(() => {
   switchToken++;
@@ -133,9 +125,7 @@ onBeforeUnmount(() => {
   </div>
   <!-- 流体背景就绪前用缩略图铺底 -->
   <div
-    v-if="
-      (bgType === 'blur' || bgType === 'animation') && props.visible && visibility === 'visible'
-    "
+    v-if="(bgType === 'blur' || bgType === 'animation') && props.visible"
     v-show="showBlurPreview"
     class="absolute inset-0 overflow-hidden -z-1 bg-blur-wrap"
   >
