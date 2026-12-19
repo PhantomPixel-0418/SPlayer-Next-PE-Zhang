@@ -202,7 +202,6 @@ interface ProgressiveSession {
   /** 已成功完成的尝试数 */
   successfulAttempts: number;
   /** 因静音跳过的尝试数 */
-  silentAttempts: number;
   /** 最近一次网络错误 */
   lastError: "network" | null;
   /** 采集是否已结束 */
@@ -239,7 +238,6 @@ const createProgressiveSession = (
   pending: [],
   draining: false,
   successfulAttempts: 0,
-  silentAttempts: 0,
   lastError: null,
   ended: false,
   gotChunk: false,
@@ -292,7 +290,6 @@ const runAttempt = async (
   if (state.token !== sessionToken || state.finished) return;
   const pcm = normalizeLevel(state.samples.slice(0, attempt.end));
   if (rms(pcm) < SILENCE_RMS_THRESHOLD) {
-    state.silentAttempts++;
     return;
   }
   emit(state.runId, { phase: "fingerprinting" });

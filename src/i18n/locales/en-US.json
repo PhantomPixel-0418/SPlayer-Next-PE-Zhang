@@ -272,10 +272,6 @@
     "unfavorite": "Unlike"
   },
   "recognition": {
-    "title": "Music Recognition",
-    "entry": "Recognize",
-    "description": "Identify the music currently playing",
-    "start": "Start Recognition",
     "sourceLabel": "Audio source",
     "hint": {
       "system": "We will capture a short audio sample from your system to identify the music",
@@ -284,28 +280,6 @@
     "source": {
       "system": "System Audio",
       "microphone": "Microphone"
-    },
-    "phase": {
-      "capturing": "Listening…",
-      "fingerprinting": "Generating fingerprint…",
-      "matching": "Matching library…"
-    },
-    "empty": "No song identified, move closer to the sound source and retry",
-    "retry": "Try Again",
-    "cancel": "Cancel",
-    "play": "Play",
-    "unavailable": "Music recognition is not supported on this device",
-    "searching": "Search this song",
-    "error": {
-      "unsupported": "System audio capture is not supported on this platform",
-      "no-device": "No audio input device found",
-      "permission-denied": "Allow SPlayer to record {source} in system settings",
-      "capture-failed": "Audio capture failed",
-      "silent-input": "No sound detected, please check audio output",
-      "silent-system-mac": "No system audio detected. Play audio in another app and allow SPlayer to record system audio in System Settings under Privacy & Security",
-      "network": "Matching service unavailable, please try again later",
-      "afp-unavailable": "Audio fingerprint library unavailable",
-      "unknown": "Recognition failed, please try again"
     }
   },
   "home": {

@@ -70,14 +70,14 @@ let switchToken = 0;
 
 watch([() => media.track?.cover, () => status.isPlayerExpanded], ([newCover, expanded]) => {
   const targetCover = newCover || DEFAULT_COVER;
-  // 先使旧预加载失效并清理，避免快速 A→B→A 时旧解码回调把背景切回 B
+  // 相同不切换
+  if (blurLayers[currentLayerIndex].src === targetCover) return;
   const token = ++switchToken;
+
   if (preloadImg) {
     preloadImg.src = "";
     preloadImg = null;
   }
-  // 相同不切换
-  if (blurLayers[currentLayerIndex].src === targetCover) return;
   const nextIndex = currentLayerIndex === 0 ? 1 : 0;
   const switchLayer = (src: string) => {
     if (token !== switchToken) return;

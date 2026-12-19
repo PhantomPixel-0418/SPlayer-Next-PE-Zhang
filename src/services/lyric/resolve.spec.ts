@@ -496,22 +496,6 @@ describe("resolveOnlineByPreference 候选验证", () => {
     expect(mockRequestPlatformLyric).toHaveBeenCalledTimes(2);
   });
 
-  it("显式首选平台的可展示歌词到达即提交，不等其他来源", async () => {
-    useSettingsStore().lyric.lyricSourcePreference = "qqmusic";
-    useSettingsStore().lyric.smartPreferOnline = false;
-    mockPlatforms({
-      qqmusic: { format: "qrc", content: timedLyric() },
-      netease: new Promise(() => {}),
-    });
-    const committed: string[] = [];
-
-    void resolveOnlineByPreference(createTrack("song"), {
-      onCandidate: (lyric) => committed.push(lyric.source.format),
-    });
-
-    await vi.waitFor(() => expect(committed).toEqual(["qrc"]));
-  });
-
   it("自身平台歌词被内容过滤判为无效时继续使用其他平台歌词", async () => {
     mockPlatforms({
       netease: { format: "lrc", content: plainLyric() },

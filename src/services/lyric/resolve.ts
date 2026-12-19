@@ -175,26 +175,26 @@ interface OnlinePreferenceOptions {
   shouldContinue?: () => boolean;
   /** 后台场景逐个请求，结果已无法被超越时不再请求后续平台 */
   sequential?: boolean;
-  /** 候选经解析与展示过滤后是否仍有内容，用于跳过不可展示的歌词，缺省时只按解析行数判断 */
+  /** 候选经调用方展示过滤后是否仍有内容，未提供时不过滤，保持通用加载路径原有行为 */
   isUsable?: (result: ResolvedLyric) => boolean;
 }
 
 /**
- * 判断候选歌词是否仍有可展示内容，缺省时只检查解析行数
+ * 判断候选歌词是否通过调用方展示过滤
  * @param result - 在线或已解析的歌词候选
  * @param isUsable - 调用方自定义的展示过滤
- * @returns 候选是否可用
+ * @returns 候选是否可用，未提供过滤时恒为 true
  */
 const isUsableResult = (
   result: OnlineResult | ResolvedLyric,
   isUsable?: (lyric: ResolvedLyric) => boolean,
 ): boolean => {
+  if (!isUsable) return true;
   const lyric: ResolvedLyric =
     "pinned" in result
       ? result
       : { source: { ...result.source, source: "online" }, input: result.input };
-  if (isUsable) return isUsable(lyric);
-  return parseMainLines(lyric.source.format, lyric.input.content).length > 0;
+  return isUsable(lyric);
 };
 
 /**
@@ -315,11 +315,7 @@ export const resolveOnlineByPreference = async (
   if (preference !== "auto") {
     const preferred = await resolvePlatformLyric(preference, track);
     if (!isCurrent()) return null;
-    // 显式首选平台到达即提交可展示候选，不等待其他来源解析完成
-    if (preferred && isUsableResult(preferred, options.isUsable)) {
-      options.onCandidate?.({ source: preferred.source, input: preferred.input });
-      return preferred;
-    }
+    if (preferred && isUsableResult(preferred, options.isUsable)) return preferred;
   }
 
   const order = settings.lyric.lyricSourceOrder ?? DEFAULT_LYRIC_SOURCE_ORDER;
@@ -389,8 +385,7 @@ export const resolveTTMLOverlay = async (
       response: await requestTTMLOverlay(track, platform),
     })),
   );
-  const usable = (lyric: ResolvedLyric): boolean =>
-    isUsable ? isUsable(lyric) : parseMainLines("ttml", lyric.input.content).length > 0;
+  const usable = (lyric: ResolvedLyric): boolean => (isUsable ? isUsable(lyric) : true);
   // 逐个检查直取结果，首个无效时继续下一个平台，而不是直接放弃覆盖版本
   for (const candidate of candidates) {
     if (!candidate.response.ok || !candidate.response.data) continue;

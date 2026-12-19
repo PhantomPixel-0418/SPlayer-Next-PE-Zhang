@@ -56,7 +56,7 @@ export const useTimeFormat = () => {
    */
   const useTimeDisplay = (index: 0 | 1) =>
     computed(() => {
-      const display = resolveTimeFormatConfig(settingsStore.player.timeFormat)[index];
+      const display = timeFormatConfig[settingsStore.player.timeFormat][index];
       switch (display) {
         case "current":
           return formatTime(statusStore.position);
