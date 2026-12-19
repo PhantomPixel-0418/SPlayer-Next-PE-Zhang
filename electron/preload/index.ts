@@ -569,6 +569,8 @@ const api = {
   lyricEnhancement: {
     enhance: (request: LyricEnhancementRequest, requestId?: string) =>
       ipcRenderer.invoke("lyricEnhancement:enhance", request, requestId),
+    preview: (request: LyricEnhancementRequest, requestId?: string) =>
+      ipcRenderer.invoke("lyricEnhancement:preview", request, requestId),
     cancel: (requestId: string) => ipcRenderer.send("lyricEnhancement:cancel", requestId),
     clearCache: () => ipcRenderer.invoke("lyricEnhancement:clearCache"),
   },

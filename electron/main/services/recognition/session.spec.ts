@@ -517,3 +517,12 @@ it("不足 3 秒的回退 PCM 补零到完整窗口并按真实长度定位", as
   expect(mocks.matchAudio.mock.calls[0]![1]).toBe(3);
   expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(20_000 + 1000);
 });
+
+it("长 PCM 回退最多提交 5 次匹配且 times 为 1 到 5", async () => {
+  mocks.matchAudio.mockResolvedValue({ ok: true, songs: [] });
+  submitPcm(new Float32Array(16 * 8000).fill(0.1), "long-pcm-run");
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledTimes(5);
+  expect(mocks.matchAudio.mock.calls.map((call) => call[2])).toEqual([1, 2, 3, 4, 5]);
+  expect(doneEvent().candidates).toEqual([]);
+});

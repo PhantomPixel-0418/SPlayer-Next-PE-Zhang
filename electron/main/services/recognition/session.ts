@@ -36,6 +36,8 @@ const SILENCE_RMS_THRESHOLD = 0.005;
 /** 匹配窗口：3 秒窗口、1 秒步长滑动，供渲染进程麦克风路径使用 */
 const WINDOW_SAMPLES = 3 * 8000;
 const STEP_SAMPLES = 1 * 8000;
+/** 单轮 PCM 提交最多匹配次数，与接口 times 上限一致 */
+const MAX_PCM_MATCH_ATTEMPTS = 5;
 
 let audioCapture: AudioCaptureModule | null = null;
 
@@ -561,7 +563,8 @@ const recognizePcm = async (
 };
 
 /**
- * 识别一段渲染进程提交的 PCM
+ * 识别一段渲染进程提交的 PCM，按 3 秒窗口 / 1 秒步长滑动，
+ * 最多均匀选取 5 个窗口顺序匹配，首个有候选的窗口即停止
  * @param pcm - 8 kHz 单声道样本
  * @param token - 会话令牌
  * @param capturedAt - 整段 PCM 末尾被采集到的单调时钟时间（毫秒）
@@ -581,13 +584,22 @@ const runRecognizePcm = async (
     return;
   }
   emit(runId, { phase: "fingerprinting" });
-  const windows: Array<{ start: number; pcm: Float32Array; length: number }> = [];
+  const rawWindows: Array<{ start: number; pcm: Float32Array; length: number }> = [];
   for (let start = 0; start + WINDOW_SAMPLES <= normalized.length; start += STEP_SAMPLES) {
-    windows.push({
+    rawWindows.push({
       start,
       pcm: normalized.subarray(start, start + WINDOW_SAMPLES),
       length: WINDOW_SAMPLES,
     });
+  }
+  let windows = rawWindows;
+  if (rawWindows.length > MAX_PCM_MATCH_ATTEMPTS) {
+    // 长录音均匀抽窗覆盖整段时长，使请求次数与 times 预算保持一致
+    windows = [];
+    for (let i = 0; i < MAX_PCM_MATCH_ATTEMPTS; i++) {
+      const index = Math.floor((i * (rawWindows.length - 1)) / (MAX_PCM_MATCH_ATTEMPTS - 1));
+      windows.push(rawWindows[index]!);
+    }
   }
   if (windows.length === 0) {
     // shazam_v2 按 3 秒帧校验指纹，不足一窗时补零后提交，位置仍按真实有效采样长度计算

@@ -1,50 +1,87 @@
-import { ipcMain } from "electron";
+import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { LyricEnhancementRequest } from "@shared/types/lyricEnhancement";
 import { enhanceLyrics, clearLyricEnhancementCache } from "@main/services/lyricEnhancement";
 
-/** 在途增强请求上限，超过时取消最旧任务，避免调用方异常退出后积累 */
+/** 在途增强请求上限，容量满时拒绝新请求，避免取消其他调用方任务 */
 const MAX_ACTIVE_REQUESTS = 64;
-const activeRequests = new Map<string, AbortController>();
+
+/** 已登记的增强请求及其发起方 */
+interface ActiveRequest {
+  controller: AbortController;
+  owner: number;
+}
+
+const activeRequests = new Map<string, ActiveRequest>();
 
 /**
- * 取消指定在途增强请求
+ * 取消指定所有者名下的在途增强请求
  * @param requestId - 请求标识
+ * @param owner - 发起请求的 WebContents 标识
+ * @returns 是否找到并取消了请求
  */
-const cancelActiveRequest = (requestId: string): void => {
-  const controller = activeRequests.get(requestId);
-  if (!controller) return;
+const cancelOwnedRequest = (requestId: string, owner: number): boolean => {
+  const entry = activeRequests.get(requestId);
+  if (!entry || entry.owner !== owner) return false;
   activeRequests.delete(requestId);
-  controller.abort();
+  entry.controller.abort();
+  return true;
+};
+
+/**
+ * 登记并执行歌词增强请求，请求类别仅由主进程按 IPC 通道核定
+ * @param event - IPC 调用事件
+ * @param request - 歌词增强请求
+ * @param requestId - 可选的调用方请求标识
+ * @param preview - 是否来自识曲候选预览通道
+ * @returns 增强后的歌词及警告
+ */
+const handleEnhance = async (
+  event: IpcMainInvokeEvent,
+  request: LyricEnhancementRequest,
+  requestId: unknown,
+  preview: boolean,
+) => {
+  const owner = event.sender.id;
+  const id =
+    typeof requestId === "string" && requestId.length > 0 && requestId.length <= 128
+      ? requestId
+      : null;
+  let entry: ActiveRequest | undefined;
+  if (id) {
+    const existing = activeRequests.get(id);
+    if (existing && existing.owner !== owner) {
+      throw new Error("歌词增强请求标识冲突");
+    }
+    if (existing) cancelOwnedRequest(id, owner);
+    if (activeRequests.size >= MAX_ACTIVE_REQUESTS) {
+      throw new Error("歌词增强请求过多，请稍后重试");
+    }
+    entry = { controller: new AbortController(), owner };
+    activeRequests.set(id, entry);
+  }
+  try {
+    return await enhanceLyrics(request, entry?.controller.signal, { preview });
+  } finally {
+    if (id && entry && activeRequests.get(id) === entry) activeRequests.delete(id);
+  }
 };
 
 /** 注册歌词展示增强接口 */
 export const registerLyricEnhancementIpc = (): void => {
   ipcMain.handle(
     "lyricEnhancement:enhance",
-    async (_event, request: LyricEnhancementRequest, requestId?: unknown) => {
-      const id =
-        typeof requestId === "string" && requestId.length > 0 && requestId.length <= 128
-          ? requestId
-          : null;
-      let controller: AbortController | undefined;
-      if (id) {
-        cancelActiveRequest(id);
-        if (activeRequests.size >= MAX_ACTIVE_REQUESTS) {
-          const oldest = activeRequests.keys().next().value;
-          if (oldest) cancelActiveRequest(oldest);
-        }
-        controller = new AbortController();
-        activeRequests.set(id, controller);
-      }
-      try {
-        return await enhanceLyrics(request, controller?.signal);
-      } finally {
-        if (id && controller && activeRequests.get(id) === controller) activeRequests.delete(id);
-      }
-    },
+    (event, request: LyricEnhancementRequest, requestId?: unknown) =>
+      handleEnhance(event, request, requestId, false),
   );
-  ipcMain.on("lyricEnhancement:cancel", (_event, requestId: unknown) => {
-    if (typeof requestId === "string" && requestId) cancelActiveRequest(requestId);
+  ipcMain.handle(
+    "lyricEnhancement:preview",
+    (event, request: LyricEnhancementRequest, requestId?: unknown) =>
+      handleEnhance(event, request, requestId, true),
+  );
+  ipcMain.on("lyricEnhancement:cancel", (event, requestId: unknown) => {
+    if (typeof requestId === "string" && requestId) {
+      cancelOwnedRequest(requestId, event.sender.id);
+    }
   });
   ipcMain.handle("lyricEnhancement:clearCache", clearLyricEnhancementCache);
 };

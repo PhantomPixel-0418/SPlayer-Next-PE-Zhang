@@ -30,10 +30,26 @@ interface InflightEnhancement {
   promise: Promise<EnhancementPatch[]>;
   controller: AbortController;
   waiters: Set<symbol>;
+  /** 是否由识曲预览发起 */
+  preview: boolean;
+}
+
+/** 等待预览并发槽位的调用方 */
+interface PreviewWaiter {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
 }
 
 /** 模型请求超时，整首歌的增强批次在推理模型上可能耗时较长 */
 const REQUEST_TIMEOUT_MS = 180_000;
+/** 歌词增强共享模型任务并发上限 */
+const MAX_INFLIGHT_REQUESTS = 8;
+/** 识曲预览并发上限，为播放器保留至少一半模型任务槽位 */
+const MAX_PREVIEW_INFLIGHT = 4;
+/** 识曲预览等待队列上限，避免预览请求无限堆积 */
+const MAX_PREVIEW_QUEUE = 8;
 
 /**
  * 校验模型地址，非回环主机必须使用 HTTPS，避免 API Key 与歌词明文传输
@@ -133,7 +149,42 @@ export const createLyricEnhancementService = (options: {
 }) => {
   const { cacheDir, getActiveAiModel, log } = options;
   const inflight = new Map<string, InflightEnhancement>();
+  const previewQueue: PreviewWaiter[] = [];
   let cacheGeneration = 0;
+
+  /** 唤醒全部预览等待者重新竞争槽位，未获得槽位者会重新排队 */
+  const wakePreviewWaiters = (): void => {
+    const waiters = previewQueue.splice(0);
+    for (const waiter of waiters) {
+      if (waiter.signal && waiter.onAbort)
+        waiter.signal.removeEventListener("abort", waiter.onAbort);
+      waiter.resolve();
+    }
+  };
+
+  /**
+   * 等待预览并发槽位，队列满时拒绝，取消时移出等待队列
+   * @param signal - 调用者取消信号
+   * @returns 槽位空出后的 Promise
+   */
+  const waitForPreviewSlot = (signal?: AbortSignal): Promise<void> => {
+    signal?.throwIfAborted();
+    if (previewQueue.length >= MAX_PREVIEW_QUEUE) {
+      return Promise.reject(new Error("too many preview requests"));
+    }
+    return new Promise((resolve, reject) => {
+      const waiter: PreviewWaiter = { resolve, reject, signal };
+      if (signal) {
+        waiter.onAbort = () => {
+          const index = previewQueue.indexOf(waiter);
+          if (index >= 0) previewQueue.splice(index, 1);
+          reject(new Error("歌词增强请求已取消"));
+        };
+        signal.addEventListener("abort", waiter.onAbort, { once: true });
+      }
+      previewQueue.push(waiter);
+    });
+  };
 
   /**
    * 限制响应体大小，避免服务端返回无限数据
@@ -306,7 +357,10 @@ Requirements:
       const onAbort = (): void => {
         cleanup();
         if (entry.waiters.size === 0) {
-          if (inflight.get(key) === entry) inflight.delete(key);
+          if (inflight.get(key) === entry) {
+            inflight.delete(key);
+            wakePreviewWaiters();
+          }
           entry.controller.abort();
         }
         reject(new Error("歌词增强请求已取消"));
@@ -333,6 +387,7 @@ Requirements:
    * @param ids - 待增强行标识
    * @param task - 增强类型
    * @param signal - 调用者取消信号
+   * @param preview - 是否由识曲预览发起
    * @returns 校验后的补丁
    */
   const cachedPatch = async (
@@ -340,9 +395,11 @@ Requirements:
     request: LyricEnhancementRequest,
     ids: number[],
     task: Task,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    preview: boolean,
   ): Promise<EnhancementPatch[]> => {
     signal?.throwIfAborted();
+    const generation = cacheGeneration;
     const key = createHash("sha256")
       .update(
         JSON.stringify({
@@ -380,26 +437,47 @@ Requirements:
       )
       .digest("hex");
     const file = path.join(cacheDir, `${key}.json`);
-    try {
-      if (fs.statSync(file).size <= 512 * 1024)
-        return validateEnhancementPatch(
-          JSON.parse(fs.readFileSync(file, "utf8")),
-          request.lines,
-          ids,
-          task,
-          request.pronunciationGranularity,
-        );
-    } catch {
-      /* 缓存不存在或不可用时重新生成 */
+    /** 读取并校验缓存文件，避免等待槽位后重复生成 */
+    const readCachedPatch = (): EnhancementPatch[] | null => {
+      try {
+        if (fs.statSync(file).size <= 512 * 1024)
+          return validateEnhancementPatch(
+            JSON.parse(fs.readFileSync(file, "utf8")),
+            request.lines,
+            ids,
+            task,
+            request.pronunciationGranularity,
+          );
+      } catch {
+        /* 缓存不存在或不可用时重新生成 */
+      }
+      return null;
+    };
+    let inflightKey = "";
+    while (true) {
+      signal?.throwIfAborted();
+      const cached = readCachedPatch();
+      if (cached) return cached;
+      inflightKey = `${generation}:${key}`;
+      const existing = inflight.get(inflightKey);
+      if (existing) return awaitSharedPatch(inflightKey, existing, signal);
+      const totalFull = inflight.size >= MAX_INFLIGHT_REQUESTS;
+      let previewFull = false;
+      if (preview) {
+        let previewInflight = 0;
+        for (const entry of inflight.values()) {
+          if (entry.preview) previewInflight++;
+        }
+        previewFull = previewInflight >= MAX_PREVIEW_INFLIGHT;
+      }
+      if (!totalFull && !previewFull) break;
+      if (!preview) throw new Error("too many requests");
+      await waitForPreviewSlot(signal);
     }
-    const inflightKey = `${cacheGeneration}:${key}`;
-    const existing = inflight.get(inflightKey);
-    if (existing) return awaitSharedPatch(inflightKey, existing, signal);
-    if (inflight.size >= 8) throw new Error("too many requests");
-    const generation = cacheGeneration;
     const created: InflightEnhancement = {
       controller: new AbortController(),
       waiters: new Set(),
+      preview,
       promise: Promise.resolve([]),
     };
     created.promise = (async () => {
@@ -421,7 +499,10 @@ Requirements:
         }
         return patch;
       } finally {
-        if (inflight.get(inflightKey) === created) inflight.delete(inflightKey);
+        if (inflight.get(inflightKey) === created) {
+          inflight.delete(inflightKey);
+          wakePreviewWaiters();
+        }
       }
     })();
     inflight.set(inflightKey, created);
@@ -432,12 +513,15 @@ Requirements:
    * 对当前歌词版本补充翻译和发音，不改变原文与时序
    * @param request - 歌词增强请求
    * @param signal - 调用者取消信号
+   * @param options - 主进程核定的请求类别
    * @returns 增强后的歌词及警告
    */
   const enhanceLyrics = async (
     request: LyricEnhancementRequest,
     signal?: AbortSignal,
+    options: { preview?: boolean } = {},
   ): Promise<LyricEnhancementResult> => {
+    const preview = options.preview === true;
     if (!validRequest(request)) {
       log?.warn("歌词增强请求无效或内容过长", {
         versionKey: typeof request?.versionKey === "string" ? request.versionKey : undefined,
@@ -502,7 +586,7 @@ Requirements:
     if (pronunciationIds.length) jobs.push({ task: "pronunciation", ids: pronunciationIds });
     if (rubyIds.length) jobs.push({ task: "ruby", ids: rubyIds });
     const results = await Promise.allSettled(
-      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task, signal)),
+      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task, signal, preview)),
     );
     if (signal?.aborted) return { lines: request.lines.slice(), warnings: [] };
     results.forEach((result, index) => {

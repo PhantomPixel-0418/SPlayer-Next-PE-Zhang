@@ -730,3 +730,142 @@ test("本地回环地址允许使用 HTTP", async (t) => {
   assert.equal(requested, "http://127.0.0.1:11434/v1/chat/completions");
   assert.equal(result.lines[0].translatedLyric, "hello");
 });
+
+test("识曲预览使用独立并发配额且不阻塞播放器增强", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 等待模型请求占用预期的并发槽位 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  /** 创建独立的识曲预览翻译请求 */
+  const previewRequest = (versionKey: string): LyricEnhancementRequest => ({
+    ...input(),
+    versionKey,
+  });
+  /** 通过预览类别提交翻译增强 */
+  const enhancePreview = (versionKey: string) =>
+    service.enhanceLyrics(previewRequest(versionKey), undefined, { preview: true });
+  const previews = Array.from({ length: 4 }, (_, index) => enhancePreview(`preview-${index}`));
+  await waitForRequests(4);
+  assert.equal(pending.length, 4);
+  const queued = enhancePreview("preview-4");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 4);
+  const playerRequest = input();
+  playerRequest.versionKey = "player";
+  const player = service.enhanceLyrics(playerRequest);
+  await waitForRequests(5);
+  assert.equal(pending.length, 5);
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  await waitForRequests(6);
+  assert.equal(pending.length, 6);
+  for (let index = 1; index < pending.length; index++) {
+    pending[index]!(openai([{ id: 0, translation: "hello" }]));
+  }
+  const results = await Promise.all([...previews, queued, player]);
+  for (const result of results) {
+    assert.equal(result.lines[0].translatedLyric, "hello");
+  }
+});
+
+test("取消排队中的识曲预览任务会将其移出等待队列", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 提交带独立标识的预览翻译请求 */
+  const enhancePreview = (versionKey: string, signal?: AbortSignal) =>
+    service.enhanceLyrics({ ...input(), versionKey }, signal, { preview: true });
+  const previews = Array.from({ length: 4 }, (_, index) => enhancePreview(`active-${index}`));
+  for (let i = 0; i < 100 && pending.length < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(pending.length, 4);
+  const controller = new AbortController();
+  const queued = enhancePreview("cancelled", controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 4);
+  controller.abort();
+  const cancelled = await queued;
+  assert.deepEqual(cancelled.warnings, []);
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 4);
+  for (const resolve of pending.slice(1)) resolve(openai([{ id: 0, translation: "hello" }]));
+  const results = await Promise.all(previews);
+  for (const result of results) {
+    assert.equal(result.lines[0].translatedLyric, "hello");
+  }
+});
+
+test("清缓存前进入等待的预览任务完成后不写回缓存", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 以预览类别提交指定标识的翻译请求 */
+  const enhancePreview = (versionKey: string) =>
+    service.enhanceLyrics({ ...input(), versionKey }, undefined, { preview: true });
+  const previews = Array.from({ length: 4 }, (_, index) => enhancePreview(`active-${index}`));
+  for (let i = 0; i < 100 && pending.length < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const queued = enhancePreview("queued");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 4);
+  await service.clearLyricEnhancementCache();
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  for (let i = 0; i < 100 && pending.length < 5; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(pending.length, 5);
+  for (let index = 1; index < pending.length; index++) {
+    pending[index]!(openai([{ id: 0, translation: "hello" }]));
+  }
+  const results = await Promise.all([...previews, queued]);
+  for (const result of results) {
+    assert.equal(result.lines[0].translatedLyric, "hello");
+  }
+  assert.equal(fs.existsSync(dir), false);
+});

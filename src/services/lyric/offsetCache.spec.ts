@@ -1,11 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LyricData } from "@shared/types/lyrics";
-import {
-  getLyricOffset,
-  isSameLyricOffsetSource,
-  lyricOffsetSourceKey,
-  rememberLyricOffset,
-} from "./offsetCache";
+import { getLyricOffset, lyricOffsetSourceKey, rememberLyricOffset } from "./offsetCache";
 
 const source = { source: "online", format: "lrc", platform: "netease" } as NonNullable<LyricData>;
 
@@ -21,14 +16,9 @@ describe("lyric offsetCache", () => {
     const ttml = { source: "online", format: "ttml" } as NonNullable<LyricData>;
     expect(lyricOffsetSourceKey(source)).toBe("online:netease");
     expect(lyricOffsetSourceKey(ttml)).toBe("online");
-    expect(
-      isSameLyricOffsetSource(source, {
-        source: "online",
-        format: "lrc",
-        platform: "netease",
-      } as NonNullable<LyricData>),
-    ).toBe(true);
-    expect(isSameLyricOffsetSource(source, ttml)).toBe(false);
+    rememberLyricOffset("source-isolated", source, 150);
+    expect(getLyricOffset("source-isolated", source, {})).toBe(150);
+    expect(getLyricOffset("source-isolated", ttml, { "source-isolated|online": -80 })).toBe(-80);
   });
 
   it("未命中缓存时回退持久化配置", () => {

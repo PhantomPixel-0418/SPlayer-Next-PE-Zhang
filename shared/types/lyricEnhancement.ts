@@ -41,6 +41,11 @@ export interface LyricEnhancementApi {
     request: LyricEnhancementRequest,
     requestId?: string,
   ) => Promise<LyricEnhancementResult>;
+  /** 识曲候选预览增强，由主进程独立计算预览并发配额 */
+  preview: (
+    request: LyricEnhancementRequest,
+    requestId?: string,
+  ) => Promise<LyricEnhancementResult>;
   cancel: (requestId: string) => void;
   clearCache: () => Promise<void>;
 }

@@ -17,7 +17,7 @@ import {
   type ResolvedLyric,
 } from "@/services/lyric/resolve";
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
-import { getLyricOffset, isSameLyricOffsetSource } from "@/services/lyric/offsetCache";
+import { getLyricOffset } from "@/services/lyric/offsetCache";
 import { openExternal } from "@/utils/url";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
 import { useFavorite } from "@/composables/useFavorite";
@@ -25,7 +25,6 @@ import { useDownload } from "@/composables/useDownload";
 import { navigateToAlbum, navigateToArtist, navigateToVideo } from "@/utils/navigate";
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
-import { useMediaStore } from "@/stores/media";
 import { getCurrentTime as getPlayerCurrentTime } from "@/services/playback";
 
 const props = defineProps<{
@@ -43,7 +42,6 @@ const { t } = useI18n();
 const router = useRouter();
 const settings = useSettingsStore();
 const status = useStatusStore();
-const media = useMediaStore();
 const fav = useFavorite();
 const { enqueue: enqueueDownload } = useDownload();
 const lyricRef = ref<InstanceType<typeof Lyrics>>();
@@ -172,25 +170,13 @@ const cancelPendingEnhancement = (): void => {
 };
 
 /**
- * 当前候选的歌词偏移：正在播放的曲目沿用实时偏移，
- * 其余候选优先读取按歌曲与歌词源同步的偏移缓存，缺失时回退持久化配置
+ * 当前候选的歌词偏移：统一按偏移事件携带的曲目与歌词源读取缓存，
+ * 缺失时回退持久化配置，避免来源交接错位或 activeLyric 为空时丢失实时偏移
  */
 const candidateLyricOffset = computed(() => {
-  const currentTrack = props.result.track;
-  const playingTrack = media.track;
   const source = activeLyric.value?.source;
-  if (
-    source &&
-    playingTrack &&
-    playingTrack.id === currentTrack.id &&
-    playingTrack.source === currentTrack.source &&
-    media.activeLyric &&
-    isSameLyricOffsetSource(media.activeLyric, source)
-  ) {
-    return status.lyricOffsetMs;
-  }
   if (!source) return 0;
-  return getLyricOffset(currentTrack.id, source, settings.system.player.lyricOffsets);
+  return getLyricOffset(props.result.track.id, source, settings.system.player.lyricOffsets);
 });
 
 /** 为当前候选加载并解析歌词，与全屏播放共用解析与增强管线 */
@@ -237,11 +223,11 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
     );
     let enhancement: Promise<{ lines: LyricLine[]; warnings: string[] } | null> | null = null;
     if (enhancementRequest) {
-      // 识曲候选预览沿用用户已开启的歌词增强设置；重载或离开页面时通过请求标识取消
+      // 识曲候选预览沿用用户已开启的歌词增强设置；走独立预览接口使用配额，重载或离开页面时取消
       const requestId = crypto.randomUUID();
       pendingEnhancementId = requestId;
       enhancement = window.api.lyricEnhancement
-        .enhance(enhancementRequest, requestId)
+        .preview(enhancementRequest, requestId)
         .catch(() => null)
         .finally(() => {
           if (pendingEnhancementId === requestId) pendingEnhancementId = null;
