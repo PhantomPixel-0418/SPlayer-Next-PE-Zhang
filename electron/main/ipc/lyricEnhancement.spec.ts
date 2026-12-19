@@ -3,12 +3,14 @@ import type {
   LyricEnhancementRequest,
   LyricEnhancementResult,
 } from "@shared/types/lyricEnhancement";
+import { buildLyricVersionKey } from "@shared/utils/lyricEnhancement";
 
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),
   enhanceLyrics: vi.fn(),
   clearCache: vi.fn(),
+  snapshot: vi.fn(),
 }));
 
 vi.mock("electron", () => ({ ipcMain: { handle: mocks.handle, on: mocks.on } }));
@@ -16,11 +18,19 @@ vi.mock("@main/services/lyricEnhancement", () => ({
   enhanceLyrics: mocks.enhanceLyrics,
   clearLyricEnhancementCache: mocks.clearCache,
 }));
+vi.mock("@main/services/nowPlaying", () => ({ snapshot: mocks.snapshot }));
 
 import { registerLyricEnhancementIpc } from "./lyricEnhancement";
 
+const currentTrack = {
+  source: "netease",
+  id: "track-1",
+  serverId: "1",
+  serverRevision: undefined,
+} as never;
+const currentSource = { source: "online", platform: "netease", format: "lrc" } as never;
 const request: LyricEnhancementRequest = {
-  versionKey: "v1",
+  versionKey: buildLyricVersionKey(currentTrack, currentSource),
   locale: "zh-CN",
   lines: [],
   translate: false,
@@ -55,6 +65,8 @@ describe("歌词增强 IPC 请求所有权", () => {
     mocks.handle.mockClear();
     mocks.on.mockClear();
     mocks.enhanceLyrics.mockReset();
+    mocks.snapshot.mockReset();
+    mocks.snapshot.mockReturnValue({ track: currentTrack, source: currentSource });
   });
 
   it("仅请求所有者可以取消在途增强请求", async () => {
@@ -112,7 +124,7 @@ describe("歌词增强 IPC 请求所有权", () => {
     await expect(enhance(event(1), request, "limit-65")).resolves.toEqual(result);
   });
 
-  it("预览类别由主进程通道决定而不读取请求载荷", async () => {
+  it("预览类别由主进程按通道与当前播放版本核定", async () => {
     mocks.enhanceLyrics.mockResolvedValue(result);
     const { enhance, preview } = getHandlers();
     await enhance(
@@ -121,13 +133,30 @@ describe("歌词增强 IPC 请求所有权", () => {
       "normal-request",
     );
     await preview(event(1), request, "preview-request");
+    await enhance(event(1), { ...request, versionKey: "stale" }, "stale-request");
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ versionKey: "v1" }),
+      expect.objectContaining({ versionKey: request.versionKey }),
       expect.any(AbortSignal),
       { preview: false },
     );
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(2, request, expect.any(AbortSignal), {
+      preview: true,
+    });
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ versionKey: "stale" }),
+      expect.any(AbortSignal),
+      { preview: true },
+    );
+  });
+
+  it("没有当前播放歌词时普通通道请求也按预览配额处理", async () => {
+    mocks.enhanceLyrics.mockResolvedValue(result);
+    mocks.snapshot.mockReturnValue({ track: null, source: null });
+    const { enhance } = getHandlers();
+    await enhance(event(1), request, "no-playback-request");
+    expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
       preview: true,
     });
   });

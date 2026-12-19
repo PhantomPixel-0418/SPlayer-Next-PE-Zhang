@@ -377,6 +377,40 @@ describe("resolveOnlineByPreference 候选验证", () => {
     expect(mockRememberMatch).toHaveBeenCalledWith(track, "qqmusic", "alt");
   });
 
+  it("首个结果被展示过滤判空时仍验证并回退同平台候选", async () => {
+    mockPlatforms({
+      netease: { format: "lrc", content: plainLyric() },
+      qqmusic: { format: "qrc", content: timedLyric("other") },
+    });
+    mockSearchCandidates.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          platform: "qqmusic",
+          id: "alt",
+          name: "Song song (Version)",
+          artist: "Artist",
+          tags: ["name", "artist"],
+          best: false,
+          autoMatched: false,
+        },
+      ],
+    });
+    mockMatchById.mockResolvedValue({
+      ok: true,
+      data: { platform: "qqmusic", format: "qrc", content: timedLyric() },
+    });
+
+    const result = await resolveOnlineByPreference(createTrack("song"), {
+      isUsable: (lyric) => !lyric.input.content.includes("other"),
+    });
+
+    expect(result?.source.platform).toBe("qqmusic");
+    expect(result?.source.format).toBe("qrc");
+    expect(mockSearchCandidates).toHaveBeenCalledTimes(1);
+    expect(mockMatchById).toHaveBeenCalledWith("qqmusic", "alt", expect.anything(), false);
+  });
+
   it("基准不足以判断时保留基准", async () => {
     mockPlatforms({
       netease: { format: "lrc", content: "[00:01.00]纯音乐，请欣赏" },

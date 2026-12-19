@@ -40,6 +40,7 @@ interface SlotWaiter {
   reject: (error: Error) => void;
   signal?: AbortSignal;
   onAbort?: () => void;
+  cleanup: () => void;
 }
 
 /** 模型请求超时，整首歌的增强批次在推理模型上可能耗时较长 */
@@ -50,6 +51,22 @@ const MAX_INFLIGHT_REQUESTS = 8;
 const MAX_PREVIEW_INFLIGHT = 4;
 /** 识曲预览等待队列上限，避免预览请求无限堆积 */
 const MAX_PREVIEW_QUEUE = 8;
+/** 播放器等待队列上限，避免连续切歌遗留任务无限堆积 */
+const MAX_PLAYER_QUEUE = 16;
+/** 等待模型并发槽位的最长时间，超时后放弃本次增强 */
+const SLOT_WAIT_TIMEOUT_MS = 30_000;
+
+/**
+ * 判断重新读取的模型配置是否与入队时一致
+ * @param current - 当前活动模型配置
+ * @param queued - 入队时的模型配置
+ * @returns 协议、地址、模型名与密钥是否完全一致
+ */
+const isSameModel = (current: Model, queued: Model): boolean =>
+  current.protocol === queued.protocol &&
+  current.baseUrl === queued.baseUrl &&
+  current.model === queued.model &&
+  current.apiKey === queued.apiKey;
 
 /**
  * 校验模型地址，非回环主机必须使用 HTTPS，避免 API Key 与歌词明文传输
@@ -156,15 +173,11 @@ export const createLyricEnhancementService = (options: {
   /** 唤醒等待槽位的调用方，播放器请求优先于预览重新竞争空闲槽位 */
   const wakeSlotWaiters = (): void => {
     const waiters = [...playerQueue.splice(0), ...previewQueue.splice(0)];
-    for (const waiter of waiters) {
-      if (waiter.signal && waiter.onAbort)
-        waiter.signal.removeEventListener("abort", waiter.onAbort);
-      waiter.resolve();
-    }
+    for (const waiter of waiters) waiter.resolve();
   };
 
   /**
-   * 等待模型并发槽位，预览队列满时拒绝，取消时移出等待队列
+   * 等待模型并发槽位，队列满时拒绝，取消或超时后移出等待队列
    * @param signal - 调用者取消信号
    * @param preview - 是否由识曲预览发起
    * @returns 槽位空出后的 Promise
@@ -172,16 +185,41 @@ export const createLyricEnhancementService = (options: {
   const waitForSlot = (signal: AbortSignal | undefined, preview: boolean): Promise<void> => {
     signal?.throwIfAborted();
     const queue = preview ? previewQueue : playerQueue;
-    if (preview && queue.length >= MAX_PREVIEW_QUEUE) {
-      return Promise.reject(new Error("too many preview requests"));
+    const limit = preview ? MAX_PREVIEW_QUEUE : MAX_PLAYER_QUEUE;
+    if (queue.length >= limit) {
+      return Promise.reject(new Error(preview ? "too many preview requests" : "too many requests"));
     }
     return new Promise((resolve, reject) => {
-      const waiter: SlotWaiter = { resolve, reject, signal };
+      let settled = false;
+      const remove = (): void => {
+        const index = queue.indexOf(waiter);
+        if (index >= 0) queue.splice(index, 1);
+      };
+      const waiter: SlotWaiter = {
+        resolve: () => finish(() => resolve()),
+        reject: (error) => finish(() => reject(error)),
+        signal,
+        cleanup: () => {},
+      };
+      const finish = (callback: () => void): void => {
+        if (settled) return;
+        settled = true;
+        waiter.cleanup();
+        callback();
+      };
+      const timer = setTimeout(() => {
+        remove();
+        waiter.reject(new Error("歌词增强排队超时"));
+      }, SLOT_WAIT_TIMEOUT_MS);
+      timer.unref?.();
+      waiter.cleanup = () => {
+        clearTimeout(timer);
+        if (signal && waiter.onAbort) signal.removeEventListener("abort", waiter.onAbort);
+      };
       if (signal) {
         waiter.onAbort = () => {
-          const index = queue.indexOf(waiter);
-          if (index >= 0) queue.splice(index, 1);
-          reject(new Error("歌词增强请求已取消"));
+          remove();
+          waiter.reject(new Error("歌词增强请求已取消"));
         };
         signal.addEventListener("abort", waiter.onAbort, { once: true });
       }
@@ -490,8 +528,15 @@ Requirements:
       return null;
     };
     let inflightKey = "";
+    let waited = false;
     while (true) {
       signal?.throwIfAborted();
+      if (waited) {
+        // 等待槽位期间活动模型可能已切换或关闭，发送前重新核定目的地与凭据
+        const activeModel = await loadActiveModel(signal);
+        signal?.throwIfAborted();
+        if (!activeModel || !isSameModel(activeModel, model)) return [];
+      }
       const cached = readCachedPatch();
       if (cached) return cached;
       inflightKey = `${generation}:${key}`;
@@ -509,6 +554,7 @@ Requirements:
       if (!totalFull && !previewFull) break;
       // 槽位暂时被占用时播放器与预览都等待下一次释放，避免预览占用挤掉播放器增强
       await waitForSlot(signal, preview);
+      waited = true;
     }
     const created: InflightEnhancement = {
       controller: new AbortController(),

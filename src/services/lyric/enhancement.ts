@@ -4,7 +4,10 @@ import type {
   LyricEnhancementRequest,
   PronunciationGranularity,
 } from "@shared/types/lyricEnhancement";
-import { selectPronunciationAndRubyIds } from "@shared/utils/lyricEnhancement";
+import {
+  buildLyricVersionKey,
+  selectPronunciationAndRubyIds,
+} from "@shared/utils/lyricEnhancement";
 
 /**
  * 创建只针对当前歌曲及歌词版本的展示增强请求
@@ -39,15 +42,7 @@ export const buildLyricEnhancementRequest = (
   );
   if (!shouldTranslate && !pronunciationIds.length && !rubyIds.length) return null;
   return {
-    versionKey: JSON.stringify([
-      track?.source,
-      track?.serverId,
-      track?.serverRevision,
-      track?.id,
-      source.source,
-      source.platform,
-      source.format,
-    ]),
+    versionKey: buildLyricVersionKey(track, source),
     locale,
     lines,
     translate: shouldTranslate,

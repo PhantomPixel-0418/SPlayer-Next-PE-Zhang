@@ -19,6 +19,7 @@ import {
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
 import { getLyricOffset } from "@/services/lyric/offsetCache";
 import { openExternal } from "@/utils/url";
+import { formatTime } from "@/utils/time";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
 import { useFavorite } from "@/composables/useFavorite";
 import { useDownload } from "@/composables/useDownload";
@@ -53,6 +54,7 @@ const cardRef = shallowRef<HTMLElement | null>(null);
 const cardInViewport = ref(false);
 const pageHidden = ref(false);
 let loadToken = 0;
+let pendingLyric: ResolvedLyric | null = null;
 let timelineRafId = 0;
 let disposed = false;
 let lastDisplayedSecond = -1;
@@ -110,6 +112,7 @@ const resolveRecognitionLyric = async (
     }
     submitted = accepted;
     fallback = accepted;
+    pendingLyric = accepted;
     void processLyric(accepted);
     return true;
   };
@@ -211,6 +214,7 @@ const loadLyric = async (): Promise<void> => {
   renderToken += 1;
   const baseRenderToken = renderToken;
   cancelPendingEnhancement();
+  pendingLyric = null;
   activeLyric.value = null;
   lyricLines.value = [];
   lyricAuthors.value = [];
@@ -273,6 +277,7 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
     if (token !== renderToken) return;
     // 来源、贡献者与基础歌词行在同一轮 token 校验后统一提交，避免偏移与作者先切到新来源
     activeLyric.value = resolved;
+    if (pendingLyric === resolved) pendingLyric = null;
     lyricAuthors.value = authors;
     lyricInitialTime.value = getLyricTime();
     lyricLines.value = transformed;
@@ -294,7 +299,8 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
 };
 
 const handleEnhancementChanged = (): void => {
-  if (activeLyric.value) void processLyric(activeLyric.value);
+  const target = pendingLyric ?? activeLyric.value;
+  if (target) void processLyric(target);
 };
 
 watch(
@@ -325,7 +331,8 @@ watch(
     () => settings.lyric.llmRuby,
   ],
   () => {
-    if (activeLyric.value) void processLyric(activeLyric.value);
+    const target = pendingLyric ?? activeLyric.value;
+    if (target) void processLyric(target);
   },
 );
 
@@ -439,16 +446,14 @@ const syncTimeline = (force = false, seek = false): void => {
   }
   lyricHasTimelineTime = true;
   lyricRef.value?.setCurrentTime(currentTime + offset, seek);
-  if (total <= 0) {
-    currentTimeText.value = "";
-    lastDisplayedSecond = -1;
-    return;
-  }
   const displayedSecond = Math.floor(currentTime / 1000);
   // 强制刷新时也重算文案，保证 TimeFormat 设置切换即时生效
   if (displayedSecond !== lastDisplayedSecond || force) {
-    // 推导时间随 TimeFormat 设置展示为「推导/总时长」
-    currentTimeText.value = formatTimePairFor(settings.player.timeFormat, currentTime, total);
+    // 推导时间随 TimeFormat 设置展示为「推导/总时长」，缺少总时长时只显示推导时间
+    currentTimeText.value =
+      total > 0
+        ? formatTimePairFor(settings.player.timeFormat, currentTime, total)
+        : formatTime(currentTime);
     lastDisplayedSecond = displayedSecond;
   }
 };

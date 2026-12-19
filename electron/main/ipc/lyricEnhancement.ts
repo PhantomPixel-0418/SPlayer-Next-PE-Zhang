@@ -1,6 +1,8 @@
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { LyricEnhancementRequest } from "@shared/types/lyricEnhancement";
+import { buildLyricVersionKey } from "@shared/utils/lyricEnhancement";
 import { enhanceLyrics, clearLyricEnhancementCache } from "@main/services/lyricEnhancement";
+import * as nowPlaying from "@main/services/nowPlaying";
 
 /** 在途增强请求上限，容量满时拒绝新请求，避免取消其他调用方任务 */
 const MAX_ACTIVE_REQUESTS = 64;
@@ -28,7 +30,20 @@ const cancelOwnedRequest = (requestId: string, owner: number): boolean => {
 };
 
 /**
- * 登记并执行歌词增强请求，请求类别仅由主进程按 IPC 通道核定
+ * 判断增强请求是否对应当前播放的曲目与歌词版本
+ * @param request - 歌词增强请求
+ * @returns 是否与主进程保存的当前播放歌词版本一致
+ */
+const isCurrentPlaybackRequest = (request: LyricEnhancementRequest): boolean => {
+  if (!request || typeof request !== "object" || typeof request.versionKey !== "string")
+    return false;
+  const snapshot = nowPlaying.snapshot();
+  if (!snapshot.track || !snapshot.source) return false;
+  return request.versionKey === buildLyricVersionKey(snapshot.track, snapshot.source);
+};
+
+/**
+ * 登记并执行歌词增强请求，请求类别仅由主进程按通道与当前播放状态核定
  * @param event - IPC 调用事件
  * @param request - 歌词增强请求
  * @param requestId - 可选的调用方请求标识
@@ -60,7 +75,9 @@ const handleEnhance = async (
     activeRequests.set(id, entry);
   }
   try {
-    return await enhanceLyrics(request, entry?.controller.signal, { preview });
+    return await enhanceLyrics(request, entry?.controller.signal, {
+      preview: preview || !isCurrentPlaybackRequest(request),
+    });
   } finally {
     if (id && entry && activeRequests.get(id) === entry) activeRequests.delete(id);
   }

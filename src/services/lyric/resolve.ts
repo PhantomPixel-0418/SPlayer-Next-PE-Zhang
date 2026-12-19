@@ -245,8 +245,8 @@ const resolveVerifiedOnline = async (
   const evaluate = async (platform: Platform): Promise<void> => {
     const result = await (requests.get(platform) ?? resolvePlatformLyric(platform, track));
     if (!isCurrent()) return;
-    // 不可展示的候选不参与比较，也不会被当作更优结果提交
-    if (result && isUsableResult(result, options.isUsable)) {
+    // 首个结果仍先验证并触发同平台回退搜索，最终只提交可展示的候选
+    if (result) {
       const lines = parseMainLines(result.source.format, result.input.content);
       // 没有真实逐字时间的候选只相当于普通 LRC
       const rankOf = (lyricLines: typeof lines, format: LyricFormat): number =>

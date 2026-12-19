@@ -947,6 +947,65 @@ test("预览占满并发槽位时播放器增强等待空槽而不失败", async
   assert.equal(pending.length, totalRequests);
 });
 
+test("排队后切换模型不会向旧模型发送歌词", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  let model = "one";
+  let modelReads = 0;
+  let fetchCalls = 0;
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => {
+      modelReads++;
+      return {
+        protocol: "openai-compatible",
+        baseUrl: "https://example.test/v1",
+        model,
+        apiKey: "secret",
+      };
+    },
+    fetch: async () => {
+      fetchCalls++;
+      return await new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      });
+    },
+  });
+  /** 等待指定数量的模型请求进入在途状态 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  const previews = Array.from({ length: 4 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `preview-${index}` }, undefined, {
+      preview: true,
+    }),
+  );
+  await waitForRequests(4);
+  const queued = service.enhanceLyrics({ ...input(), versionKey: "queued" }, undefined, {
+    preview: true,
+  });
+  for (let i = 0; i < 100 && modelReads < 5; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(pending.length, 4);
+  model = "two";
+  pending[0](openai([{ id: 0, translation: "hello" }]));
+  for (let i = 0; i < 100 && modelReads < 6; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const result = await queued;
+  assert.equal(result.lines[0].translatedLyric, "");
+  assert.deepEqual(result.warnings, []);
+  assert.equal(fetchCalls, 4);
+  for (const resolve of pending.slice(1)) {
+    resolve(openai([{ id: 0, translation: "hello" }]));
+  }
+  await Promise.all(previews);
+});
+
 test("取消等待模型配置时立即返回原歌词并忽略迟到的配置拒绝", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
