@@ -25,6 +25,13 @@ type Model = {
 };
 type Task = "translation" | "pronunciation" | "ruby";
 
+/** 正在进行的单项增强任务，支持多个调用者共享并在全部取消时中止模型请求 */
+interface InflightEnhancement {
+  promise: Promise<EnhancementPatch[]>;
+  controller: AbortController;
+  waiters: Set<symbol>;
+}
+
 /** 模型请求超时，整首歌的增强批次在推理模型上可能耗时较长 */
 const REQUEST_TIMEOUT_MS = 180_000;
 
@@ -125,7 +132,7 @@ export const createLyricEnhancementService = (options: {
   log?: Pick<Logger, "debug" | "warn">;
 }) => {
   const { cacheDir, getActiveAiModel, log } = options;
-  const inflight = new Map<string, Promise<EnhancementPatch[]>>();
+  const inflight = new Map<string, InflightEnhancement>();
   let cacheGeneration = 0;
 
   /**
@@ -158,6 +165,7 @@ export const createLyricEnhancementService = (options: {
    * @param request - 歌词增强请求
    * @param ids - 待增强行标识
    * @param task - 增强类型
+   * @param signal - 取消信号
    * @returns 校验后的补丁
    */
   const requestPatch = async (
@@ -165,6 +173,7 @@ export const createLyricEnhancementService = (options: {
     request: LyricEnhancementRequest,
     ids: number[],
     task: Task,
+    signal?: AbortSignal,
   ): Promise<EnhancementPatch[]> => {
     const input = ids.map((id) => ({
       id,
@@ -225,7 +234,9 @@ Requirements:
             },
       ),
       redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal
+        ? AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal])
+        : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const payload = JSON.parse(await readResponse(response));
     const content = anthropic
@@ -269,11 +280,59 @@ Requirements:
   };
 
   /**
+   * 等待共享增强任务，取消时移除等待者并在无人等待时中止模型请求
+   * @param key - 共享任务键
+   * @param entry - 共享任务状态
+   * @param signal - 调用者取消信号
+   * @returns 校验后的补丁
+   */
+  const awaitSharedPatch = (
+    key: string,
+    entry: InflightEnhancement,
+    signal?: AbortSignal,
+  ): Promise<EnhancementPatch[]> => {
+    const waiter = Symbol();
+    entry.waiters.add(waiter);
+    if (!signal) {
+      return entry.promise.finally(() => {
+        entry.waiters.delete(waiter);
+      });
+    }
+    return new Promise((resolve, reject) => {
+      const cleanup = (): void => {
+        signal.removeEventListener("abort", onAbort);
+        entry.waiters.delete(waiter);
+      };
+      const onAbort = (): void => {
+        cleanup();
+        if (entry.waiters.size === 0) {
+          if (inflight.get(key) === entry) inflight.delete(key);
+          entry.controller.abort();
+        }
+        reject(new Error("歌词增强请求已取消"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (patch) => {
+          cleanup();
+          resolve(patch);
+        },
+        (error) => {
+          cleanup();
+          reject(error);
+        },
+      );
+      if (signal.aborted) onAbort();
+    });
+  };
+
+  /**
    * 读取或生成单项增强补丁，合并相同请求并限制并发
    * @param model - 模型配置和密钥
    * @param request - 歌词增强请求
    * @param ids - 待增强行标识
    * @param task - 增强类型
+   * @param signal - 调用者取消信号
    * @returns 校验后的补丁
    */
   const cachedPatch = async (
@@ -281,7 +340,9 @@ Requirements:
     request: LyricEnhancementRequest,
     ids: number[],
     task: Task,
+    signal?: AbortSignal,
   ): Promise<EnhancementPatch[]> => {
+    signal?.throwIfAborted();
     const key = createHash("sha256")
       .update(
         JSON.stringify({
@@ -333,38 +394,49 @@ Requirements:
     }
     const inflightKey = `${cacheGeneration}:${key}`;
     const existing = inflight.get(inflightKey);
-    if (existing) return existing;
+    if (existing) return awaitSharedPatch(inflightKey, existing, signal);
     if (inflight.size >= 8) throw new Error("too many requests");
     const generation = cacheGeneration;
-    const promise = (async () => {
-      const patch = await requestPatch(model, request, ids, task);
-      const serialized = JSON.stringify(patch);
-      if (generation === cacheGeneration && Buffer.byteLength(serialized) <= 512 * 1024) {
-        try {
-          fs.mkdirSync(cacheDir, { recursive: true });
-          atomicWriteSync(file, serialized);
-          pruneCache();
-        } catch {
-          /* 缓存不可用不影响增强结果 */
+    const created: InflightEnhancement = {
+      controller: new AbortController(),
+      waiters: new Set(),
+      promise: Promise.resolve([]),
+    };
+    created.promise = (async () => {
+      try {
+        const patch = await requestPatch(model, request, ids, task, created.controller.signal);
+        const serialized = JSON.stringify(patch);
+        if (
+          generation === cacheGeneration &&
+          !created.controller.signal.aborted &&
+          Buffer.byteLength(serialized) <= 512 * 1024
+        ) {
+          try {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            atomicWriteSync(file, serialized);
+            pruneCache();
+          } catch {
+            /* 缓存不可用不影响增强结果 */
+          }
         }
+        return patch;
+      } finally {
+        if (inflight.get(inflightKey) === created) inflight.delete(inflightKey);
       }
-      return patch;
     })();
-    inflight.set(inflightKey, promise);
-    try {
-      return await promise;
-    } finally {
-      if (inflight.get(inflightKey) === promise) inflight.delete(inflightKey);
-    }
+    inflight.set(inflightKey, created);
+    return awaitSharedPatch(inflightKey, created, signal);
   };
 
   /**
    * 对当前歌词版本补充翻译和发音，不改变原文与时序
    * @param request - 歌词增强请求
+   * @param signal - 调用者取消信号
    * @returns 增强后的歌词及警告
    */
   const enhanceLyrics = async (
     request: LyricEnhancementRequest,
+    signal?: AbortSignal,
   ): Promise<LyricEnhancementResult> => {
     if (!validRequest(request)) {
       log?.warn("歌词增强请求无效或内容过长", {
@@ -378,6 +450,7 @@ Requirements:
     }
     let lines: EnhancedLyricLine[] = request.lines.slice();
     const warnings: string[] = [];
+    if (signal?.aborted) return { lines, warnings };
     const translationIds = request.translate
       ? request.lines.flatMap((line, id) => {
           const text = line.words.map((word) => word.word).join("");
@@ -413,6 +486,7 @@ Requirements:
       log?.warn("读取 AI 模型配置失败", cause);
       model = null;
     }
+    if (signal?.aborted) return { lines, warnings };
     if (!model) return { lines, warnings: [...warnings, "未配置可用的 AI 模型"] };
     log?.debug("开始歌词增强", {
       model: model.model,
@@ -428,8 +502,9 @@ Requirements:
     if (pronunciationIds.length) jobs.push({ task: "pronunciation", ids: pronunciationIds });
     if (rubyIds.length) jobs.push({ task: "ruby", ids: rubyIds });
     const results = await Promise.allSettled(
-      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task)),
+      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task, signal)),
     );
+    if (signal?.aborted) return { lines: request.lines.slice(), warnings: [] };
     results.forEach((result, index) => {
       const task = jobs[index].task;
       if (result.status === "fulfilled")

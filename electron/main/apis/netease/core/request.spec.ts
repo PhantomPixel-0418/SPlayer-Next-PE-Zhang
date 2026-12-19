@@ -5,8 +5,13 @@ const api = vi.hoisted(() => ({ fetch: vi.fn(), v3: vi.fn(), web: vi.fn() }));
 vi.mock("@main/utils/proxy", () => ({ fetchWithProxy: api.fetch }));
 vi.mock("./webClient", () => ({ requestWithWebClient: api.web }));
 vi.mock("./checktoken", () => ({ getAntiCheatTokenV3: api.v3 }));
-vi.mock("./device", () => ({ getAnonymousToken: () => "", getDeviceId: () => "device" }));
+vi.mock("./device", () => ({
+  getAnonymousToken: () => "global-anon-token",
+  getDeviceId: () => "global-device",
+}));
 
+import audioMatch from "../modules/audio_match";
+import { EAPI_DOMAIN, OFFICIAL_PC_USER_AGENT, OFFICIAL_PC_VERSION, OS_MAP } from "./config";
 import { eapiReqDecrypt } from "./crypto";
 import { createRequest } from "./request";
 
@@ -22,6 +27,25 @@ describe("平台请求协议与解析", () => {
     const options = { client: "web" as const };
     await createRequest("/api/artist/sub", data, options);
     expect(api.web).toHaveBeenCalledWith("/api/artist/sub", data, options);
+    expect(api.fetch).not.toHaveBeenCalled();
+    expect(api.v3).not.toHaveBeenCalled();
+  });
+
+  it("网页会话请求拒绝匿名隔离组合", async () => {
+    await expect(
+      createRequest("/api/music/audio/match", {}, { client: "web", anonymous: true }),
+    ).rejects.toThrow("网页会话不支持匿名隔离请求");
+    expect(api.web).not.toHaveBeenCalled();
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  it("匿名隔离请求拒绝 xeapi 与反作弊凭据组合", async () => {
+    await expect(
+      createRequest("/api/song", {}, { crypto: "xeapi", anonymous: true }),
+    ).rejects.toThrow("匿名隔离请求不支持 xeapi 或反作弊凭据");
+    await expect(
+      createRequest("/api/song", {}, { crypto: "eapi", anonymous: true, checkToken: "v3" }),
+    ).rejects.toThrow("匿名隔离请求不支持 xeapi 或反作弊凭据");
     expect(api.fetch).not.toHaveBeenCalled();
     expect(api.v3).not.toHaveBeenCalled();
   });
@@ -82,6 +106,75 @@ describe("平台请求协议与解析", () => {
     });
   });
 
+  it("识曲模块经 createOption 将匿名与禁重试选项送达请求层，仅请求一次且使用固定 PC 身份", async () => {
+    api.fetch.mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"));
+
+    await expect(
+      audioMatch(
+        {
+          audioFP: "fp",
+          duration: 3,
+          times: 2,
+          sessionId: "sid",
+          client: "web",
+          crypto: "weapi",
+          domain: "https://evil.example",
+          cookie: {
+            MUSIC_U: "login-token",
+            MUSIC_A: "anon-token",
+            NMTID: "nmt-id",
+          },
+          ua: "custom-ua",
+          realIP: "1.2.3.4",
+          ip: "5.6.7.8",
+          checkToken: "v3",
+        },
+        createRequest,
+      ),
+    ).rejects.toMatchObject({ response: { status: 502 } });
+
+    expect(api.fetch).toHaveBeenCalledTimes(1);
+    expect(api.web).not.toHaveBeenCalled();
+    expect(api.v3).not.toHaveBeenCalled();
+    const [url, init] = api.fetch.mock.calls[0]!;
+    expect(url).toBe(`${EAPI_DOMAIN}/eapi/music/audio/match`);
+    expect(init.headers["User-Agent"]).toBe(OFFICIAL_PC_USER_AGENT);
+    const cookieHeader = String(init.headers.Cookie);
+    expect(cookieHeader).not.toContain("MUSIC_U");
+    expect(cookieHeader).not.toContain("MUSIC_A");
+    expect(cookieHeader).not.toContain("NMTID");
+    expect(cookieHeader).not.toContain("global-anon-token");
+    expect(cookieHeader).not.toContain("global-device");
+
+    const decrypted = eapiReqDecrypt(new URLSearchParams(String(init.body)).get("params")!);
+    const payload = decrypted?.data as {
+      header: Record<string, string>;
+      algorithmCode?: string;
+      duration?: number;
+      times?: number;
+      sessionId?: string;
+      rawdata?: string;
+    };
+    expect(payload).toMatchObject({
+      algorithmCode: "shazam_v2",
+      duration: 3,
+      times: 2,
+      sessionId: "sid",
+      rawdata: "fp",
+    });
+    expect(payload.header).toMatchObject({
+      os: OS_MAP.pc.os,
+      osver: OS_MAP.pc.osver,
+      appver: OFFICIAL_PC_VERSION,
+      channel: OS_MAP.pc.channel,
+      deviceId: expect.any(String),
+    });
+    expect(payload.header.deviceId).not.toBe("global-device");
+    expect(payload.header.MUSIC_U).toBeUndefined();
+    expect(payload.header.MUSIC_A).toBeUndefined();
+    expect(payload.header.NMTID).toBeUndefined();
+  });
+
   it("匿名隔离请求不携带登录态、复用固定匿名设备身份且禁用重试", async () => {
     api.fetch
       .mockRejectedValueOnce(new DOMException("Timed out", "TimeoutError"))
@@ -115,6 +208,8 @@ describe("平台请求协议与解析", () => {
       expect(cookie).not.toContain("MUSIC_A");
       expect(cookie).not.toContain("NMTID");
       expect(cookie).not.toContain("login-nuid");
+      expect(cookie).not.toContain("global-anon-token");
+      expect(cookie).not.toContain("global-device");
     }
     const deviceIdOf = (cookie: string): string => cookie.match(/deviceId=([^;]+)/)?.[1] ?? "";
     expect(deviceIdOf(first)).not.toBe("");

@@ -4,6 +4,7 @@ import type { RecognitionEvent } from "@shared/types/recognition";
 import { cancelRecognition, startRecognition, submitPcm } from "./session";
 
 const mocks = vi.hoisted(() => ({
+  now: vi.fn<() => number>(() => 0),
   permission: vi.fn<() => Promise<boolean>>(),
   start: vi.fn<(config: unknown, callback: (event: JsCaptureEvent) => void) => void>(),
   cancel: vi.fn(),
@@ -32,6 +33,7 @@ const mocks = vi.hoisted(() => ({
     >
   >(),
 }));
+vi.mock("node:perf_hooks", () => ({ performance: { now: mocks.now } }));
 vi.mock("electron", () => ({ systemPreferences: { askForMediaAccess: mocks.permission } }));
 vi.mock("@main/utils/nativeLoader", () => ({
   loadNativeModule: () => ({
@@ -80,6 +82,7 @@ const doneEvent = (): RecognitionEvent => {
 };
 
 beforeEach(() => {
+  mocks.now.mockReset().mockReturnValue(0);
   vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
 });
 afterEach(() => {
@@ -132,38 +135,34 @@ it("上次采集的结束或错误回调不会结束新会话", async () => {
 });
 
 it("识别位置以分块到达时刻锚定，不计入采集设备启动耗时", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const startWall = 1_000_000;
-  vi.setSystemTime(startWall);
   mocks.matchAudio.mockResolvedValueOnce({
     ok: true,
     songs: [{ song: { id: 7, name: "歌曲", artists: [{ name: "歌手" }] }, startTime: 50_000 }],
   });
+  mocks.now.mockReturnValue(10_000);
   await startRecognition(system);
   const onEvent = mocks.start.mock.calls[0]![1];
   // 采集设备启动耗时 300ms 后才收到第一个 3 秒分块
-  vi.setSystemTime(startWall + 300 + 3000);
+  mocks.now.mockReturnValue(10_000 + 300 + 3000);
   onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
   await flushMicrotasks();
   expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(50_000 + 3000);
 });
 
 it("匹配期间歌曲继续播放的进度计入识别位置，并修正分块越过边界的偏移", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const startWall = 2_000_000;
-  vi.setSystemTime(startWall);
   const pendingMatch = Promise.withResolvers<Awaited<ReturnType<typeof mocks.matchAudio>>>();
   mocks.matchAudio.mockReturnValueOnce(pendingMatch.promise);
+  mocks.now.mockReturnValue(20_000);
   await startRecognition(system);
   const onEvent = mocks.start.mock.calls[0]![1];
   // 分块越过 3 秒边界 20ms 后才到达
-  const arrivedAt = startWall + 300 + 3000;
-  vi.setSystemTime(arrivedAt);
+  const arrivedAt = 20_000 + 300 + 3000;
+  mocks.now.mockReturnValue(arrivedAt);
   onEvent({ eventType: "chunk", data: pcmChunk(24_000 + 160) });
   await flushMicrotasks();
   expect(mocks.matchAudio).toHaveBeenCalledOnce();
   // 匹配耗时 500ms 后返回
-  vi.setSystemTime(arrivedAt + 500);
+  mocks.now.mockReturnValue(arrivedAt + 500);
   pendingMatch.resolve({
     ok: true,
     songs: [{ song: { id: 8, name: "歌曲", artists: [] }, startTime: 40_000 }],
@@ -171,6 +170,28 @@ it("匹配期间歌曲继续播放的进度计入识别位置，并修正分块�
   await flushMicrotasks();
   expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(40_000 + 3000 + 500 + 20);
   expect(doneEvent().runId).toBe(system.runId);
+});
+
+it("匹配期间墙钟前跳不影响推导位置", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_000_000);
+  const pendingMatch = Promise.withResolvers<Awaited<ReturnType<typeof mocks.matchAudio>>>();
+  mocks.matchAudio.mockReturnValueOnce(pendingMatch.promise);
+  mocks.now.mockReturnValue(5_000);
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  mocks.now.mockReturnValue(8_300);
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledOnce();
+  vi.setSystemTime(1_000_000 + 60_000);
+  mocks.now.mockReturnValue(8_800);
+  pendingMatch.resolve({
+    ok: true,
+    songs: [{ song: { id: 12, name: "歌曲", artists: [] }, startTime: 50_000 }],
+  });
+  await flushMicrotasks();
+  expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(50_000 + 3000 + 500);
 });
 
 it("指纹生成失败时停止原生采集并报告错误", async () => {
@@ -275,6 +296,39 @@ it("取消麦克风轮次后迟到的 PCM 提交被忽略", () => {
   expect(mocks.broadcast).not.toHaveBeenCalled();
 });
 
+it("启动与取消路径原样保留超长合法 runId", async () => {
+  const longRunId = "r".repeat(65);
+  await startRecognition({ runId: longRunId, source: "system", durationMs: 8000 });
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    expect.objectContaining({ runId: longRunId, phase: "capturing" }),
+    true,
+  );
+  expect(mocks.broadcast).not.toHaveBeenCalledWith(
+    "recognition:event",
+    expect.objectContaining({ runId: longRunId.slice(0, 64) }),
+    expect.anything(),
+  );
+
+  cancelRecognition(longRunId.slice(0, 64));
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  cancelRecognition(longRunId);
+  expect(mocks.cancel).toHaveBeenCalled();
+});
+
+it("PCM 提交路径原样保留超长合法 runId", async () => {
+  const longRunId = "p".repeat(65);
+  mocks.matchAudio.mockResolvedValueOnce({ ok: true, songs: [] });
+  submitPcm(new Float32Array(24_000).fill(0.1), longRunId);
+  await flushMicrotasks();
+  expect(doneEvent().runId).toBe(longRunId);
+  expect(mocks.broadcast).not.toHaveBeenCalledWith(
+    "recognition:event",
+    expect.objectContaining({ runId: longRunId.slice(0, 64) }),
+    expect.anything(),
+  );
+});
+
 it("已有成功空结果后出现网络失败时仍返回空结果", async () => {
   mocks.matchAudio
     .mockResolvedValueOnce({ ok: true, songs: [] })
@@ -327,4 +381,139 @@ it("所有尝试都网络失败时终态报告网络错误", async () => {
     ([, event]) => (event as RecognitionEvent).phase === "done",
   );
   expect(doneCalls).toHaveLength(0);
+});
+
+it("当前轮次进行中收到旧轮次取消会被记录，当前轮次结束后旧 PCM 不会重启匹配", async () => {
+  mocks.matchAudio.mockResolvedValue({ ok: true, songs: [] });
+  await startRecognition(system);
+  cancelRecognition("old-late-run");
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  expect(doneEvent().runId).toBe(system.runId);
+  const matchCalls = mocks.matchAudio.mock.calls.length;
+  mocks.broadcast.mockClear();
+
+  submitPcm(new Float32Array(24_000).fill(0.1), "old-late-run");
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledTimes(matchCalls);
+  expect(mocks.broadcast).not.toHaveBeenCalled();
+});
+
+it("原生路径指纹 Promise 拒绝时停止采集并报告错误", async () => {
+  mocks.fingerprintPcm.mockRejectedValueOnce(new Error("worker crashed"));
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.cancel).toHaveBeenCalled();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: system.runId,
+      phase: "error",
+      error: expect.objectContaining({ message: "worker crashed" }),
+    },
+    false,
+  );
+});
+
+it("原生路径匹配 Promise 拒绝后终态报告网络错误", async () => {
+  mocks.matchAudio.mockRejectedValueOnce(new Error("match crashed"));
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: system.runId,
+      phase: "error",
+      error: expect.objectContaining({ code: "network" }),
+    },
+    false,
+  );
+  const doneCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  expect(doneCalls).toHaveLength(0);
+});
+
+it("原生路径在信号有效时收到 aborted 结果不会误报静音", async () => {
+  mocks.matchAudio.mockResolvedValueOnce({ ok: false, code: "aborted" });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: system.runId,
+      phase: "error",
+      error: expect.objectContaining({ code: "network" }),
+    },
+    false,
+  );
+});
+
+it("PCM 路径指纹与匹配 Promise 拒绝都会收敛到终态", async () => {
+  mocks.fingerprintPcm.mockRejectedValueOnce(new Error("worker crashed"));
+  submitPcm(new Float32Array(24_000).fill(0.1), "pcm-fingerprint-reject");
+  await flushMicrotasks();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: "pcm-fingerprint-reject",
+      phase: "error",
+      error: expect.objectContaining({ message: "worker crashed" }),
+    },
+    false,
+  );
+
+  mocks.matchAudio.mockRejectedValueOnce(new Error("match crashed"));
+  submitPcm(new Float32Array(24_000).fill(0.1), "pcm-match-reject");
+  await flushMicrotasks();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: "pcm-match-reject",
+      phase: "error",
+      error: expect.objectContaining({ code: "network" }),
+    },
+    false,
+  );
+});
+
+it("PCM 路径在信号有效时收到 aborted 结果会报告网络错误", async () => {
+  mocks.matchAudio.mockResolvedValueOnce({ ok: false, code: "aborted" });
+  submitPcm(new Float32Array(24_000).fill(0.1), "pcm-aborted-valid-signal");
+  await flushMicrotasks();
+  expect(mocks.broadcast).toHaveBeenCalledWith(
+    "recognition:event",
+    {
+      runId: "pcm-aborted-valid-signal",
+      phase: "error",
+      error: expect.objectContaining({ code: "network" }),
+    },
+    false,
+  );
+});
+
+it("不足 3 秒的回退 PCM 补零到完整窗口并按真实长度定位", async () => {
+  mocks.matchAudio.mockResolvedValueOnce({
+    ok: true,
+    songs: [{ song: { id: 13, name: "歌曲", artists: [] }, startTime: 20_000 }],
+  });
+  mocks.now.mockReturnValue(1_000);
+  submitPcm(new Float32Array(8_000).fill(0.1), "short-pcm-run");
+  await flushMicrotasks();
+  expect(mocks.fingerprintPcm.mock.calls[0]![0].length).toBe(24_000);
+  expect(mocks.matchAudio.mock.calls[0]![1]).toBe(3);
+  expect(doneEvent().candidates?.[0]?.positionAtResult).toBe(20_000 + 1000);
 });

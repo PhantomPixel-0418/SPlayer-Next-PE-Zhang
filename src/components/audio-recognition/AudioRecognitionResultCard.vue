@@ -17,7 +17,7 @@ import {
   type ResolvedLyric,
 } from "@/services/lyric/resolve";
 import { applyLyricCjkTransform } from "@/utils/lyric/cjkTransform";
-import { getLyricOffset } from "@/services/lyric/offsetCache";
+import { getLyricOffset, isSameLyricOffsetSource } from "@/services/lyric/offsetCache";
 import { openExternal } from "@/utils/url";
 import { formatTimePairFor } from "@/composables/useTimeFormat";
 import { useFavorite } from "@/composables/useFavorite";
@@ -56,6 +56,7 @@ const cardInViewport = ref(false);
 const pageHidden = ref(false);
 let loadToken = 0;
 let timelineRafId = 0;
+let disposed = false;
 let lastDisplayedSecond = -1;
 
 /** 判断候选歌词经显示解析与排除规则后是否仍有可展示的有效行 */
@@ -161,6 +162,14 @@ const resolveRecognitionLyric = async (
 const lyricAuthors = ref<string[]>([]);
 const activeLyric = shallowRef<ResolvedLyric | null>(null);
 let renderToken = 0;
+let pendingEnhancementId: string | null = null;
+
+/** 取消当前卡片尚未完成的 AI 歌词增强请求 */
+const cancelPendingEnhancement = (): void => {
+  if (!pendingEnhancementId) return;
+  window.api.lyricEnhancement.cancel?.(pendingEnhancementId);
+  pendingEnhancementId = null;
+};
 
 /**
  * 当前候选的歌词偏移：正在播放的曲目沿用实时偏移，
@@ -169,14 +178,17 @@ let renderToken = 0;
 const candidateLyricOffset = computed(() => {
   const currentTrack = props.result.track;
   const playingTrack = media.track;
+  const source = activeLyric.value?.source;
   if (
+    source &&
     playingTrack &&
     playingTrack.id === currentTrack.id &&
-    playingTrack.source === currentTrack.source
+    playingTrack.source === currentTrack.source &&
+    media.activeLyric &&
+    isSameLyricOffsetSource(media.activeLyric, source)
   ) {
     return status.lyricOffsetMs;
   }
-  const source = activeLyric.value?.source;
   if (!source) return 0;
   return getLyricOffset(currentTrack.id, source, settings.system.player.lyricOffsets);
 });
@@ -185,6 +197,7 @@ const candidateLyricOffset = computed(() => {
 const loadLyric = async (): Promise<void> => {
   const token = ++loadToken;
   renderToken += 1;
+  cancelPendingEnhancement();
   activeLyric.value = null;
   lyricLines.value = [];
   lyricAuthors.value = [];
@@ -202,6 +215,7 @@ const loadLyric = async (): Promise<void> => {
 /** 把已解析的歌词按简繁与 AI 增强设置生成展示版本 */
 const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
   const token = ++renderToken;
+  cancelPendingEnhancement();
   let baseReady = false;
   try {
     const { source, input } = resolved;
@@ -221,9 +235,18 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
       lyricSettings.pronunciationGranularity,
       lyricSettings.llmRuby,
     );
-    const enhancement = enhancementRequest
-      ? window.api.lyricEnhancement.enhance(enhancementRequest).catch(() => null)
-      : null;
+    let enhancement: Promise<{ lines: LyricLine[]; warnings: string[] } | null> | null = null;
+    if (enhancementRequest) {
+      // 识曲候选预览沿用用户已开启的歌词增强设置；重载或离开页面时通过请求标识取消
+      const requestId = crypto.randomUUID();
+      pendingEnhancementId = requestId;
+      enhancement = window.api.lyricEnhancement
+        .enhance(enhancementRequest, requestId)
+        .catch(() => null)
+        .finally(() => {
+          if (pendingEnhancementId === requestId) pendingEnhancementId = null;
+        });
+    }
     let transformed = baseLines;
     if (needsCjkTransform) {
       try {
@@ -278,9 +301,6 @@ watch(
     () => settings.lyric.detectBackgroundLyrics,
     () => settings.lyric.cjkTransform,
     () => settings.lyric.autoGenerateWordByWord,
-    () => settings.lyric.enableExcludeLyrics,
-    () => settings.lyric.excludeLyricsUserKeywords,
-    () => settings.lyric.excludeLyricsUserRegexes,
     () => settings.lyric.llmTranslation,
     () => settings.lyric.pronunciationOptimization,
     () => settings.lyric.pronunciationGranularity,
@@ -289,6 +309,15 @@ watch(
   () => {
     if (activeLyric.value) void processLyric(activeLyric.value);
   },
+);
+
+watch(
+  [
+    () => settings.lyric.enableExcludeLyrics,
+    () => settings.lyric.excludeLyricsUserKeywords,
+    () => settings.lyric.excludeLyricsUserRegexes,
+  ],
+  () => void loadLyric(),
 );
 
 const lyricActive = computed(
@@ -407,18 +436,22 @@ const stopTimeline = (): void => {
 
 const tickTimeline = (): void => {
   timelineRafId = 0;
-  if (!lyricActive.value) return;
+  if (disposed || !lyricActive.value) return;
   syncTimeline();
   timelineRafId = requestAnimationFrame(tickTimeline);
 };
 
 const startTimeline = (): void => {
-  if (timelineRafId !== 0 || !lyricActive.value) return;
+  if (disposed || timelineRafId !== 0 || !lyricActive.value) return;
   timelineRafId = requestAnimationFrame(tickTimeline);
 };
 
 /** 根据卡片可见状态启动或冻结歌词引擎与时间循环 */
 const syncEngineActivity = (seek = false): void => {
+  if (disposed) {
+    stopTimeline();
+    return;
+  }
   if (!lyricActive.value) {
     stopTimeline();
     lyricRef.value?.freeze();
@@ -487,8 +520,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   loadToken += 1;
   renderToken += 1;
+  cancelPendingEnhancement();
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   window.removeEventListener("lyric-enhancement:changed", handleEnhancementChanged);
   stopTimeline();

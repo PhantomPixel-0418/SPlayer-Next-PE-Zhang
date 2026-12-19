@@ -5,12 +5,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { EAPI_DOMAIN } from "../core/config";
+import { EAPI_DOMAIN, OFFICIAL_PC_USER_AGENT } from "../core/config";
 import { createOption } from "../core/option";
 import type { NeteaseModule } from "../core/types";
-
-const OFFICIAL_PC_VERSION = "3.1.37.205354";
-const OFFICIAL_PC_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 NeteaseMusicDesktop/${OFFICIAL_PC_VERSION}`;
 
 /** 生成合法的会话 id */
 const normalizeSessionId = (value: unknown): string => {

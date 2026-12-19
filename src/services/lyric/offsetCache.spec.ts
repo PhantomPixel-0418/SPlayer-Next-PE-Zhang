@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LyricData } from "@shared/types/lyrics";
-import { getLyricOffset, rememberLyricOffset } from "./offsetCache";
+import {
+  getLyricOffset,
+  isSameLyricOffsetSource,
+  lyricOffsetSourceKey,
+  rememberLyricOffset,
+} from "./offsetCache";
 
 const source = { source: "online", format: "lrc", platform: "netease" } as NonNullable<LyricData>;
 
@@ -10,6 +15,20 @@ describe("lyric offsetCache", () => {
     for (let i = 0; i < 205; i++) {
       rememberLyricOffset(`reset-${i}`, source, i);
     }
+  });
+
+  it("平台在线歌词与手动 TTML 歌词的偏移来源彼此隔离", () => {
+    const ttml = { source: "online", format: "ttml" } as NonNullable<LyricData>;
+    expect(lyricOffsetSourceKey(source)).toBe("online:netease");
+    expect(lyricOffsetSourceKey(ttml)).toBe("online");
+    expect(
+      isSameLyricOffsetSource(source, {
+        source: "online",
+        format: "lrc",
+        platform: "netease",
+      } as NonNullable<LyricData>),
+    ).toBe(true);
+    expect(isSameLyricOffsetSource(source, ttml)).toBe(false);
   });
 
   it("未命中缓存时回退持久化配置", () => {

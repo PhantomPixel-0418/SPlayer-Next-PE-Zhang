@@ -478,6 +478,129 @@ test("并发请求合并，清理后旧请求不写回缓存", async (t) => {
   assert.equal(fs.readdirSync(dir).filter((name) => name.endsWith(".json")).length, 1);
 });
 
+test("取消增强请求会中止模型请求且不写回缓存", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let requestSignal: AbortSignal | undefined;
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: async (_url, options) => {
+      requestSignal = options?.signal ?? undefined;
+      return await new Promise<Response>((_resolve, reject) => {
+        requestSignal!.addEventListener("abort", () => reject(requestSignal!.reason), {
+          once: true,
+        });
+      });
+    },
+  });
+  const controller = new AbortController();
+  const pending = service.enhanceLyrics(input(), controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(requestSignal);
+  controller.abort();
+  const result = await pending;
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(result.lines[0].translatedLyric, "");
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test("共享增强请求仅在全部调用者取消时中止模型请求", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let calls = 0;
+  let requestSignal: AbortSignal | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: async (_url, options) => {
+      calls++;
+      requestSignal = options?.signal ?? undefined;
+      await gate;
+      return openai([{ id: 0, translation: "hello" }]);
+    },
+  });
+  const controller = new AbortController();
+  const cancelled = service.enhanceLyrics(input(), controller.signal);
+  const shared = service.enhanceLyrics(input());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+  controller.abort();
+  const cancelledResult = await cancelled;
+  assert.equal(cancelledResult.lines[0].translatedLyric, "");
+  assert.deepEqual(cancelledResult.warnings, []);
+  assert.equal(requestSignal?.aborted, false);
+  release();
+  const sharedResult = await shared;
+  assert.equal(sharedResult.lines[0].translatedLyric, "hello");
+  assert.deepEqual(sharedResult.warnings, []);
+  assert.equal(fs.readdirSync(dir).filter((name) => name.endsWith(".json")).length, 1);
+});
+
+test("补丁完成后、缓存提交前取消不写回缓存", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const controller = new AbortController();
+  let requestSignal: AbortSignal | undefined;
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: async (_url, options) => {
+      requestSignal = options?.signal ?? undefined;
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          choices: [
+            { message: { content: JSON.stringify({ lines: [{ id: 0, translation: "hello" }] }) } },
+          ],
+        }),
+      );
+      let sent = false;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: encoded };
+            },
+            cancel: async () => {
+              controller.abort();
+            },
+          }),
+        },
+      } as unknown as Response;
+    },
+  });
+  const result = await service.enhanceLyrics(input(), controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(result.lines[0].translatedLyric, "");
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test("非法输入不访问模型", async () => {
   let calls = 0;
   const service = createLyricEnhancementService({

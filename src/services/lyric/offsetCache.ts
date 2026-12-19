@@ -17,6 +17,15 @@ export const lyricOffsetSourceKey = (source: LyricSourceInfo): string =>
   source.source === "online" && source.platform ? `online:${source.platform}` : source.source;
 
 /**
+ * 判断两个歌词源是否共用同一偏移存储键
+ * @param a - 歌词来源
+ * @param b - 歌词来源
+ * @returns 来源键是否一致
+ */
+export const isSameLyricOffsetSource = (a: LyricSourceInfo, b: LyricSourceInfo): boolean =>
+  lyricOffsetSourceKey(a) === lyricOffsetSourceKey(b);
+
+/**
  * 生成歌词偏移缓存键
  * @param trackId - 曲目 id
  * @param source - 歌词来源

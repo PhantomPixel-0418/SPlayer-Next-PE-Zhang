@@ -284,7 +284,8 @@ fn downsample_mono(input: &[f32], in_rate: u32, out_rate: u32) -> Vec<f32> {
         return input.to_vec();
     }
     let ratio = in_rate as f64 / out_rate as f64;
-    let out_len = (input.len() as f64 / ratio).floor() as usize;
+    // 用整数运算计算输出长度，避免浮点误差让整秒采集少一个样本
+    let out_len = (input.len() as u64 * out_rate as u64 / in_rate as u64) as usize;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let start = (i as f64 * ratio) as usize;
@@ -327,5 +328,13 @@ mod tests {
             .map(|(_, len)| *len)
             .collect();
         assert_eq!(chunks, vec![24_000 * 4, 24_000 * 4]);
+    }
+
+    /// 44.1kHz 三秒输入降采样后应恰好得到 24000 个 8kHz 样本
+    #[test]
+    fn downsample_three_seconds_keeps_exact_frame_length() {
+        let input = vec![0.25f32; 44_100 * 3];
+        let output = downsample_mono(&input, 44_100, TARGET_SAMPLE_RATE);
+        assert_eq!(output.len(), 24_000);
     }
 }

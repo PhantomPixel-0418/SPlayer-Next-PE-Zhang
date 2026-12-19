@@ -9,6 +9,7 @@ import {
   ENCRYPT_RESPONSE,
   HOST_OS_KEY,
   HOST_OS_VERSION,
+  OFFICIAL_PC_VERSION,
   OS_MAP,
   SPECIAL_STATUS_CODES,
   UA_MAP,
@@ -100,8 +101,8 @@ const processCookieObject = (
   anonymous = false,
 ): Record<string, string> => {
   if (anonymous) {
-    // 隔离请求只使用独立的固定匿名设备身份，不继承任何账号或全局设备凭据
-    const hostOs = OS_MAP[HOST_OS_KEY];
+    // 隔离请求只使用独立的固定匿名设备身份与官方 PC 客户端字段，不继承账号或宿主平台凭据
+    const pcOs = OS_MAP.pc;
     return {
       __remember_me: "true",
       ntes_kaola_ad: "1",
@@ -109,11 +110,11 @@ const processCookieObject = (
       _ntes_nnid: ANONYMOUS_NNID,
       WNMCID: ANONYMOUS_WNMCID,
       WEVNSM: "1.0.0",
-      osver: HOST_OS_VERSION,
+      osver: pcOs.osver,
       deviceId: ANONYMOUS_DEVICE_ID,
-      os: hostOs.os,
-      channel: hostOs.channel,
-      appver: hostOs.appver,
+      os: pcOs.os,
+      channel: pcOs.channel,
+      appver: OFFICIAL_PC_VERSION,
     };
   }
 
@@ -177,7 +178,10 @@ export const createRequest = async (
   options: RequestOptions,
 ): Promise<RequestResponse> => {
   options.signal?.throwIfAborted();
-  if (options.client === "web") return requestWithWebClient(uri, data, options);
+  if (options.client === "web") {
+    if (options.anonymous) throw new Error("网页会话不支持匿名隔离请求");
+    return requestWithWebClient(uri, data, options);
+  }
   const headers: Record<string, string> = {};
   const ip = options.realIP || options.ip || "";
   if (ip) {
@@ -187,6 +191,9 @@ export const createRequest = async (
 
   let crypto: CryptoMode | "" = options.crypto ?? "";
   if (crypto === "") crypto = "eapi";
+  if (options.anonymous && (crypto === "xeapi" || options.checkToken)) {
+    throw new Error("匿名隔离请求不支持 xeapi 或反作弊凭据");
+  }
 
   /** 归一化 cookie 到对象并做一次补全 */
   let cookie: Record<string, string> =

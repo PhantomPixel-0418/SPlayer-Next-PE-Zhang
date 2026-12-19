@@ -37,6 +37,10 @@ export interface LyricEnhancementResult {
 
 /** 歌词增强 IPC，仅主进程接触密钥和磁盘缓存 */
 export interface LyricEnhancementApi {
-  enhance: (request: LyricEnhancementRequest) => Promise<LyricEnhancementResult>;
+  enhance: (
+    request: LyricEnhancementRequest,
+    requestId?: string,
+  ) => Promise<LyricEnhancementResult>;
+  cancel: (requestId: string) => void;
   clearCache: () => Promise<void>;
 }

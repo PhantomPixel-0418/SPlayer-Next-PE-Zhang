@@ -2,11 +2,12 @@
  * 听歌识曲会话：持有原生采集会话，驱动 采集 → 指纹 → 匹配 → 结果 的状态机，
  * 并通过 recognition:event 广播进度
  *
- * 原生采集按 3 秒分块回传累计 PCM，每次尝试提交从采集开始到当前分块的完整片段，
+ * 原生采集按 3 秒分块回传增量 PCM，会话将分块追加为累计缓冲，每次尝试提交从采集开始到当前分块的完整片段，
  * 这样 3 秒没有结果时还能继续用 6/9/12/15 秒音频匹配
  */
 
 import { randomBytes } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { systemPreferences } from "electron";
 import { loadNativeModule } from "@main/utils/nativeLoader";
 import { broadcast } from "@main/utils/broadcast";
@@ -74,11 +75,9 @@ const rememberEndedRunId = (runId: string | null): void => {
   }
 };
 
-/** 归一化渲染进程传入的轮次标识，缺失时兜底生成 */
+/** 保留渲染进程传入的轮次标识，缺失或为空白时兜底生成 */
 const normalizeRunId = (value: unknown): string =>
-  typeof value === "string" && value.trim()
-    ? value.trim().slice(0, 64)
-    : randomBytes(8).toString("hex");
+  typeof value === "string" && value.trim() ? value : randomBytes(8).toString("hex");
 
 /** 推送识别事件；level 属于高频事件，仅在窗口可见时广播 */
 const emit = (runId: string, event: Omit<RecognitionEvent, "runId">): void => {
@@ -194,7 +193,7 @@ interface ProgressiveSession {
   nextAttemptAt: number;
   /** 本次识别的 sessionId */
   sessionId: string;
-  /** 待执行的匹配尝试 */
+  /** 待执行的匹配尝试；capturedAt 为单调时钟毫秒 */
   pending: { end: number; times: number; capturedAt: number }[];
   /** 当前是否正在执行尝试 */
   draining: boolean;
@@ -263,7 +262,7 @@ const appendPcm = (state: ProgressiveSession, data: Buffer): void => {
 /**
  * 按累计样本数安排 3/6/9/12/15 秒的匹配尝试
  * @param state - 渐进式识别状态
- * @param arrivedAt - 触发本次调度的分块到达时间（墙钟毫秒）
+ * @param arrivedAt - 触发本次调度的分块到达时间（单调时钟毫秒）
  */
 const scheduleAttempts = (state: ProgressiveSession, arrivedAt: number): void => {
   while (state.nextAttemptAt <= state.length && state.nextAttemptAt <= state.maxSamples) {
@@ -295,7 +294,15 @@ const runAttempt = async (
     return;
   }
   emit(state.runId, { phase: "fingerprinting" });
-  const fingerprint = await fingerprintPcm(pcm);
+  let fingerprint: Awaited<ReturnType<typeof fingerprintPcm>>;
+  try {
+    fingerprint = await fingerprintPcm(pcm);
+  } catch (error) {
+    if (state.token !== sessionToken || state.finished) return;
+    state.finished = true;
+    emitError(state.runId, "unknown", error instanceof Error ? error.message : String(error));
+    return;
+  }
   if (state.token !== sessionToken || state.finished) return;
   if (!fingerprint.ok) {
     state.finished = true;
@@ -307,16 +314,25 @@ const runAttempt = async (
     return;
   }
   emit(state.runId, { phase: "matching" });
-  const match = await matchAudio(
-    fingerprint.fingerprint,
-    attempt.end / 8000,
-    attempt.times,
-    state.sessionId,
-    state.abort.signal,
-  );
+  let match: Awaited<ReturnType<typeof matchAudio>>;
+  try {
+    match = await matchAudio(
+      fingerprint.fingerprint,
+      attempt.end / 8000,
+      attempt.times,
+      state.sessionId,
+      state.abort.signal,
+    );
+  } catch (error) {
+    if (state.token !== sessionToken || state.finished || state.abort.signal.aborted) return;
+    recognitionLog.warn("音频匹配请求异常:", error);
+    state.lastError = "network";
+    return;
+  }
   if (state.token !== sessionToken || state.finished || state.abort.signal.aborted) return;
   if (!match.ok) {
-    if (match.code !== "aborted") state.lastError = match.code;
+    // 信号仍有效时收到 aborted 视为异常失败，避免最终被误判为静音
+    state.lastError = "network";
     return;
   }
   state.lastError = null;
@@ -325,7 +341,7 @@ const runAttempt = async (
 
   // 以分块到达时刻锚定片段末尾，排除采集设备启动耗时；结果返回前歌曲仍在播放，需补上匹配期间的进度
   const clipEndMs = Math.round(attempt.end / 8);
-  const elapsedSinceClipEnd = Math.max(0, Date.now() - attempt.capturedAt);
+  const elapsedSinceClipEnd = Math.max(0, performance.now() - attempt.capturedAt);
   const candidates = mapCandidates(match.songs, (item) => {
     const startTime = normalizeStartTime(item.startTime);
     return startTime === null ? null : startTime + clipEndMs + elapsedSinceClipEnd;
@@ -348,6 +364,11 @@ const drainAttempts = async (state: ProgressiveSession): Promise<void> => {
       const attempt = state.pending.shift();
       if (!attempt) break;
       await runAttempt(state, attempt);
+    }
+  } catch (error) {
+    if (state.token === sessionToken && !state.finished) {
+      state.finished = true;
+      emitError(state.runId, "unknown", error instanceof Error ? error.message : String(error));
     }
   } finally {
     state.draining = false;
@@ -392,7 +413,7 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
       if (event.data) {
         state.gotChunk = true;
         appendPcm(state, event.data);
-        scheduleAttempts(state, Date.now());
+        scheduleAttempts(state, performance.now());
       }
       return;
     case "error":
@@ -405,11 +426,11 @@ const handleProgressiveEvent = (state: ProgressiveSession, event: JsCaptureEvent
         const doneSamples = Math.floor(event.data.length / 4);
         if (!state.gotChunk) {
           appendPcm(state, event.data);
-          scheduleAttempts(state, Date.now());
+          scheduleAttempts(state, performance.now());
         } else if (doneSamples > state.length) {
           // 分块模式下 done 携带完整录音，只追加分块尚未覆盖的尾部样本
           appendPcm(state, event.data.subarray(state.length * 4));
-          scheduleAttempts(state, Date.now());
+          scheduleAttempts(state, performance.now());
         }
       }
       if (!state.draining) finalizeProgressive(state);
@@ -509,7 +530,7 @@ export const submitPcm = (pcm: Float32Array, runId: string): void => {
   sessionToken++;
   emit(normalizedRunId, { phase: "capturing" });
   // 渲染进程在采集结束后立即提交，以接收时刻近似整段 PCM 的采集结束时刻
-  void recognizePcm(pcm, sessionToken, Date.now(), normalizedRunId, abort);
+  void recognizePcm(pcm, sessionToken, performance.now(), normalizedRunId, abort);
 };
 
 /**
@@ -517,7 +538,7 @@ export const submitPcm = (pcm: Float32Array, runId: string): void => {
  * 供渲染进程麦克风提交使用
  * @param pcm - 8 kHz 单声道样本
  * @param token - 会话令牌
- * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
+ * @param capturedAt - 整段 PCM 末尾被采集到的单调时钟时间（毫秒）
  * @param runId - 本轮识别标识
  * @param abort - 取消匹配请求的控制器
  */
@@ -530,6 +551,10 @@ const recognizePcm = async (
 ): Promise<void> => {
   try {
     await runRecognizePcm(pcm, token, capturedAt, runId, abort.signal);
+  } catch (error) {
+    if (token === sessionToken && !abort.signal.aborted) {
+      emitError(runId, "unknown", error instanceof Error ? error.message : String(error));
+    }
   } finally {
     if (activePcmMatch === abort) activePcmMatch = null;
   }
@@ -539,7 +564,7 @@ const recognizePcm = async (
  * 识别一段渲染进程提交的 PCM
  * @param pcm - 8 kHz 单声道样本
  * @param token - 会话令牌
- * @param capturedAt - 整段 PCM 末尾被采集到的墙钟时间（毫秒）
+ * @param capturedAt - 整段 PCM 末尾被采集到的单调时钟时间（毫秒）
  * @param runId - 本轮识别标识
  * @param signal - 取消匹配请求的信号
  */
@@ -556,18 +581,32 @@ const runRecognizePcm = async (
     return;
   }
   emit(runId, { phase: "fingerprinting" });
-  const windows: Array<{ start: number; pcm: Float32Array }> = [];
+  const windows: Array<{ start: number; pcm: Float32Array; length: number }> = [];
   for (let start = 0; start + WINDOW_SAMPLES <= normalized.length; start += STEP_SAMPLES) {
-    windows.push({ start, pcm: normalized.subarray(start, start + WINDOW_SAMPLES) });
+    windows.push({
+      start,
+      pcm: normalized.subarray(start, start + WINDOW_SAMPLES),
+      length: WINDOW_SAMPLES,
+    });
   }
   if (windows.length === 0) {
-    windows.push({ start: 0, pcm: normalized });
+    // shazam_v2 按 3 秒帧校验指纹，不足一窗时补零后提交，位置仍按真实有效采样长度计算
+    const padded = new Float32Array(WINDOW_SAMPLES);
+    padded.set(normalized);
+    windows.push({ start: 0, pcm: padded, length: normalized.length });
   }
   const sessionId = randomBytes(8).toString("hex");
   let candidates: RecognitionCandidate[] = [];
   for (const [index, window] of windows.entries()) {
     if (token !== sessionToken || signal.aborted) return;
-    const fingerprint = await fingerprintPcm(window.pcm);
+    let fingerprint: Awaited<ReturnType<typeof fingerprintPcm>>;
+    try {
+      fingerprint = await fingerprintPcm(window.pcm);
+    } catch (error) {
+      if (token !== sessionToken || signal.aborted) return;
+      emitError(runId, "unknown", error instanceof Error ? error.message : String(error));
+      return;
+    }
     if (token !== sessionToken || signal.aborted) return;
     if (!fingerprint.ok) {
       emitError(
@@ -578,26 +617,34 @@ const runRecognizePcm = async (
       return;
     }
     emit(runId, { phase: "matching" });
-    const match = await matchAudio(
-      fingerprint.fingerprint,
-      window.pcm.length / 8000,
-      index + 1,
-      sessionId,
-      signal,
-    );
+    let match: Awaited<ReturnType<typeof matchAudio>>;
+    try {
+      match = await matchAudio(
+        fingerprint.fingerprint,
+        window.pcm.length / 8000,
+        index + 1,
+        sessionId,
+        signal,
+      );
+    } catch (error) {
+      if (token !== sessionToken || signal.aborted) return;
+      recognitionLog.warn("音频匹配请求异常:", error);
+      emitError(runId, "network", "音频匹配服务不可用");
+      return;
+    }
     if (token !== sessionToken || signal.aborted) return;
     if (!match.ok) {
-      if (match.code !== "aborted") emitError(runId, "network", "音频匹配服务不可用");
+      emitError(runId, "network", "音频匹配服务不可用");
       return;
     }
     if (match.songs.length === 0) continue;
     // 结果返回时歌曲仍在播放：以窗口末尾的采集时刻为锚点补上之后的进度
-    const windowEndSample = window.start + window.pcm.length;
+    const windowEndSample = window.start + window.length;
     const windowEndAt = capturedAt - Math.round((pcm.length - windowEndSample) / 8);
-    const elapsedSinceWindowEnd = Math.max(0, Date.now() - windowEndAt);
+    const elapsedSinceWindowEnd = Math.max(0, performance.now() - windowEndAt);
     candidates = mapCandidates(match.songs, (item) => {
       const startTime = normalizeStartTime(item.startTime);
-      return startTime === null ? null : startTime + window.pcm.length / 8 + elapsedSinceWindowEnd;
+      return startTime === null ? null : startTime + window.length / 8 + elapsedSinceWindowEnd;
     });
     break;
   }
@@ -608,11 +655,15 @@ const runRecognizePcm = async (
 
 /**
  * 取消当前识别
- * @param runId - 可选轮次标识；与当前轮次不一致的迟到取消会被忽略
+ * @param runId - 可选轮次标识；与当前轮次不一致的迟到取消会被记为已结束并忽略
  */
 export const cancelRecognition = (runId?: string): void => {
   const normalizedRunId = typeof runId === "string" && runId.trim() ? normalizeRunId(runId) : null;
-  if (normalizedRunId && currentRunId !== null && currentRunId !== normalizedRunId) return;
+  if (normalizedRunId && currentRunId !== null && currentRunId !== normalizedRunId) {
+    // 记录旧轮次已取消，防止当前轮次结束后其迟到 PCM 重新启动匹配
+    rememberEndedRunId(normalizedRunId);
+    return;
+  }
   if (normalizedRunId) rememberEndedRunId(normalizedRunId);
   sessionToken++;
   if (activeProgressive) activeProgressive.finished = true;

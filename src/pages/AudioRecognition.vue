@@ -167,7 +167,7 @@ onBeforeUnmount(() => {
     <div
       v-else
       class="flex min-h-0 flex-1 items-center justify-center px-6"
-      :style="{ paddingBottom: isFloatingBar ? PLAYER_BAR_GAP : 64 }"
+      :style="{ paddingBottom: `${isFloatingBar ? PLAYER_BAR_GAP : 64}px` }"
     >
       <div class="flex max-w-md flex-col items-center text-center">
         <div class="relative flex size-72 items-center justify-center" aria-hidden="true">
