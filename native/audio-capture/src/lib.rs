@@ -30,13 +30,15 @@ pub struct JsCaptureConfig {
     pub source: String,
     /// 最大采集时长（毫秒）
     pub duration_ms: u32,
+    /// 分块回传间隔（毫秒）；缺省或 0 时不回传 chunk 事件
+    pub chunk_ms: Option<u32>,
 }
 
 #[napi(object)]
 pub struct JsCaptureEvent {
-    /// "level" | "done" | "error"
+    /// "level" | "chunk" | "done" | "error"
     pub event_type: String,
-    /// 8 kHz 单声道 f32 LE 原始字节（仅 done 事件，cancelled 时为 None）
+    /// 8 kHz 单声道 f32 LE 原始字节（chunk 事件为增量，done 事件为全量；cancelled 时为 None）
     pub data: Option<Buffer>,
     /// 当前音量 RMS（level 事件）
     pub level: Option<f64>,
@@ -93,8 +95,9 @@ impl AudioCaptureSession {
         }
         let cfg = CaptureConfig {
             source,
-            duration_ms: config.duration_ms.clamp(3_000, 12_000),
+            duration_ms: config.duration_ms.clamp(3_000, 16_000),
         };
+        let chunk_ms = config.chunk_ms.unwrap_or(0);
         let tsfn = callback.build_threadsafe_function().build()?;
         let emitter: backend::CaptureEmitter = Arc::new(move |event: JsCaptureEvent| {
             tsfn.call(event, ThreadsafeFunctionCallMode::NonBlocking);
@@ -103,7 +106,12 @@ impl AudioCaptureSession {
         let cancelled = Arc::clone(&self.inner.cancelled);
         let backend = Arc::clone(&self.inner.backend);
         thread::spawn(move || {
-            let mut sink = CaptureSink::new(emitter, backend::TARGET_SAMPLE_RATE, cfg.duration_ms);
+            let mut sink = CaptureSink::new(
+                emitter,
+                backend::TARGET_SAMPLE_RATE,
+                cfg.duration_ms,
+                chunk_ms,
+            );
             #[cfg(target_os = "windows")]
             let _com = match platform::init_com() {
                 Ok(guard) => guard,

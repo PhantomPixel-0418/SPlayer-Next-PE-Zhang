@@ -18,13 +18,13 @@ export const registerRecognitionIpc = (): void => {
     await startRecognition(config);
     return { success: true };
   });
-  ipcMain.handle("recognition:cancel", () => {
-    cancelRecognition();
+  ipcMain.handle("recognition:cancel", (_event, runId?: string) => {
+    cancelRecognition(runId);
     return { success: true };
   });
   // 原生采集不可用时由渲染进程传入麦克风 PCM
-  ipcMain.handle("recognition:submitPcm", (_event, pcm: Float32Array) => {
-    submitPcm(pcm);
+  ipcMain.handle("recognition:submitPcm", (_event, pcm: Float32Array, runId: string) => {
+    submitPcm(pcm, runId);
     return { success: true };
   });
 };

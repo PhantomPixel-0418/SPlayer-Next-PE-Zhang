@@ -1,48 +1,62 @@
 /**
  * 听歌识曲匹配
  *
- * 该端点接收 AFP 指纹，不使用 NCM 常规加密与登录态
+ * 按官方 PC 客户端的 eapi 参数提交 AFP 指纹，接口不依赖登录态
  */
 
 import { randomBytes } from "node:crypto";
-import { fetchWithProxy } from "@main/utils/proxy";
+import { EAPI_DOMAIN, OFFICIAL_PC_USER_AGENT } from "../core/config";
+import { createOption } from "../core/option";
 import type { NeteaseModule } from "../core/types";
 
-const MATCH_URL = "https://interface.music.163.com/api/music/audio/match";
+/** 生成合法的会话 id */
+const normalizeSessionId = (value: unknown): string => {
+  const text = typeof value === "string" ? value : "";
+  const cleaned = text.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+  return cleaned || randomBytes(8).toString("hex");
+};
 
 /**
  * 根据 AFP 指纹匹配在线歌曲
- * @param query - 指纹与音频片段时长
+ * @param query - 指纹、音频片段时长、尝试次数与 sessionId
  * @returns 匹配接口响应
  */
-const audioMatch: NeteaseModule = async (query) => {
+const audioMatch: NeteaseModule = (query, request) => {
   const fingerprint = typeof query.audioFP === "string" ? query.audioFP : "";
-  const duration = Number(query.duration);
-  if (!fingerprint || !Number.isFinite(duration) || duration <= 0) {
-    throw new Error("无效的听歌识曲参数");
+  if (!fingerprint) {
+    return Promise.resolve({
+      status: 400,
+      body: { code: 400, msg: "缺少音频指纹" },
+      cookie: [],
+    });
   }
 
-  const params = new URLSearchParams({
-    sessionId: randomBytes(8).toString("hex"),
-    algorithmCode: "shazam_v2",
-    duration: String(duration),
-    rawdata: fingerprint,
-    times: "1",
-    decrypt: "1",
-  });
-  const response = await fetchWithProxy(`${MATCH_URL}?${params}`, {
-    headers: {
-      Accept: "application/json",
-      Referer: "https://music.163.com/",
-      "User-Agent": "Mozilla/5.0",
+  const duration = Math.min(16, Math.max(1, Math.round(Number(query.duration) || 4)));
+  const times = Math.min(5, Math.max(1, Math.round(Number(query.times) || 1)));
+  // 固定官方 EAPI 域名与匿名加密传输，忽略调用方传入的域名或网页客户端覆盖
+  const option = createOption(
+    {
+      domain: EAPI_DOMAIN,
+      ua: OFFICIAL_PC_USER_AGENT,
+      anonymous: true,
+      retry: false,
     },
-    signal: AbortSignal.timeout(8_000),
-  });
-  const body = (await response.json()) as Record<string, unknown>;
-  if (!response.ok) {
-    throw new Error(`NCM 听歌识曲请求失败: HTTP ${response.status}`);
-  }
-  return { status: response.status, body, cookie: [] };
+    "eapi",
+  );
+
+  return request(
+    "/api/music/audio/match",
+    {
+      algorithmCode: "shazam_v2",
+      times,
+      sessionId: normalizeSessionId(query.sessionId),
+      duration,
+      rawdata: fingerprint,
+      from: "pc_back_discern",
+      decrypt: "1",
+    },
+    option,
+  );
 };
 
 export default audioMatch;

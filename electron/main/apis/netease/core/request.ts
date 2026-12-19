@@ -9,6 +9,7 @@ import {
   ENCRYPT_RESPONSE,
   HOST_OS_KEY,
   HOST_OS_VERSION,
+  OFFICIAL_PC_VERSION,
   OS_MAP,
   SPECIAL_STATUS_CODES,
   UA_MAP,
@@ -45,6 +46,8 @@ export interface RequestOptions {
   checkToken?: string | boolean;
   /** 写入结果不明确时由调用方核对业务状态 */
   retry?: false;
+  /** 使用隔离的匿名设备身份，不携带登录态与全局匿名凭据 */
+  anonymous?: boolean;
   /** 主进程账号切换后取消旧会话的请求 */
   signal?: AbortSignal;
 }
@@ -61,13 +64,22 @@ const csrfFrom = (cookie: Record<string, string>): string => cookie["__csrf"] ||
 const OSX_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-/** 生成 WNMCID（进程级常量）：6 位小写字母.时间戳.01.0 */
-const WNMCID = (() => {
+/** 生成 WNMCID：6 位小写字母.时间戳.01.0 */
+const generateWnmcid = (): string => {
   const chars = "abcdefghijklmnopqrstuvwxyz";
   let s = "";
   for (let i = 0; i < 6; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
   return `${s}.${Date.now()}.01.0`;
-})();
+};
+
+/** 进程级常量 WNMCID */
+const WNMCID = generateWnmcid();
+
+/** 隔离匿名请求共用且独立于登录账号的设备身份，进程生命周期内保持一致 */
+const ANONYMOUS_NUID = randomBytes(16).toString("hex");
+const ANONYMOUS_NNID = `${ANONYMOUS_NUID},${Date.now()}`;
+const ANONYMOUS_DEVICE_ID = randomBytes(26).toString("hex").toUpperCase();
+const ANONYMOUS_WNMCID = generateWnmcid();
 
 /** 每次请求生成：timestamp_XXXX 的递增式 id */
 const generateRequestId = (): string => {
@@ -86,7 +98,26 @@ let nmtidRetriesLeft = 3;
 const processCookieObject = (
   cookie: Record<string, string>,
   crypto: CryptoMode | "",
+  anonymous = false,
 ): Record<string, string> => {
+  if (anonymous) {
+    // 隔离请求只使用独立的固定匿名设备身份与官方 PC 客户端字段，不继承账号或宿主平台凭据
+    const pcOs = OS_MAP.pc;
+    return {
+      __remember_me: "true",
+      ntes_kaola_ad: "1",
+      _ntes_nuid: ANONYMOUS_NUID,
+      _ntes_nnid: ANONYMOUS_NNID,
+      WNMCID: ANONYMOUS_WNMCID,
+      WEVNSM: "1.0.0",
+      osver: pcOs.osver,
+      deviceId: ANONYMOUS_DEVICE_ID,
+      os: pcOs.os,
+      channel: pcOs.channel,
+      appver: OFFICIAL_PC_VERSION,
+    };
+  }
+
   const ntesNuid = cookie._ntes_nuid || randomBytes(16).toString("hex");
   /** 未显式指定 os 时跟随宿主平台，系统版本取本机真实值 */
   const osKey = (cookie.os as keyof typeof OS_MAP) || HOST_OS_KEY;
@@ -147,7 +178,10 @@ export const createRequest = async (
   options: RequestOptions,
 ): Promise<RequestResponse> => {
   options.signal?.throwIfAborted();
-  if (options.client === "web") return requestWithWebClient(uri, data, options);
+  if (options.client === "web") {
+    if (options.anonymous) throw new Error("网页会话不支持匿名隔离请求");
+    return requestWithWebClient(uri, data, options);
+  }
   const headers: Record<string, string> = {};
   const ip = options.realIP || options.ip || "";
   if (ip) {
@@ -157,11 +191,14 @@ export const createRequest = async (
 
   let crypto: CryptoMode | "" = options.crypto ?? "";
   if (crypto === "") crypto = "eapi";
+  if (options.anonymous && (crypto === "xeapi" || options.checkToken)) {
+    throw new Error("匿名隔离请求不支持 xeapi 或反作弊凭据");
+  }
 
   /** 归一化 cookie 到对象并做一次补全 */
   let cookie: Record<string, string> =
     typeof options.cookie === "string" ? cookieToJson(options.cookie) : options.cookie || {};
-  cookie = processCookieObject(cookie, crypto);
+  cookie = processCookieObject(cookie, crypto, options.anonymous === true);
   headers["Cookie"] = cookieObjToString(cookie);
 
   const csrfToken = csrfFrom(cookie);
@@ -329,7 +366,13 @@ export const createRequest = async (
     (res.headers.get("set-cookie") ? [res.headers.get("set-cookie") as string] : []);
   const cleanCookie = (x: string): string => x.replace(/\s*Domain=[^(;|$)]+;*/, "");
 
-  if (crypto === "eapi" && !cachedNmtid && nmtidRetriesLeft > 0 && !cookie.NMTID) {
+  if (
+    crypto === "eapi" &&
+    !options.anonymous &&
+    !cachedNmtid &&
+    nmtidRetriesLeft > 0 &&
+    !cookie.NMTID
+  ) {
     nmtidRetriesLeft--;
     answer.cookie = setCookie.map((x) => {
       const match = x.match(/(?:^|;\s*)NMTID=([^;]+)/);

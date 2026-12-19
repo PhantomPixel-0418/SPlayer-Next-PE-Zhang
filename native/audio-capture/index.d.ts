@@ -17,12 +17,14 @@ export interface JsCaptureConfig {
   source: string
   /** 最大采集时长（毫秒） */
   durationMs: number
+  /** 分块回传间隔（毫秒）；缺省或 0 时不回传 chunk 事件 */
+  chunkMs?: number
 }
 
 export interface JsCaptureEvent {
-  /** "level" | "done" | "error" */
+  /** "level" | "chunk" | "done" | "error" */
   eventType: string
-  /** 8 kHz 单声道 f32 LE 原始字节（仅 done 事件，cancelled 时为 None） */
+  /** 8 kHz 单声道 f32 LE 原始字节（chunk 事件为增量，done 事件为全量；cancelled 时为 None） */
   data?: Buffer
   /** 当前音量 RMS（level 事件） */
   level?: number

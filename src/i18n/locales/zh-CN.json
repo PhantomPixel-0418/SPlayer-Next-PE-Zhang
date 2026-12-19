@@ -205,6 +205,7 @@
     "cloud": "我的云盘",
     "streaming": "媒体源",
     "stats": "统计",
+    "audioRecognition": "听歌识曲",
     "reload": "热重载",
     "devtools": "开发者工具",
     "globalSettings": "全局设置",
@@ -240,11 +241,37 @@
       "playlist": "前往歌单「{id}」"
     }
   },
-  "recognition": {
+  "audioRecognition": {
     "title": "听歌识曲",
-    "entry": "听歌识曲",
-    "description": "识别正在播放的音乐",
+    "subtitle": "识别电脑中播放的声音或环境中的音乐",
+    "hint": "选择音频来源后开始识别",
+    "scope": "最多识别 16 秒，识别成功后会自动停止",
+    "requesting": "正在准备音频…",
+    "listening": "正在聆听并识别（剩余 {seconds} 秒）",
+    "matching": "正在匹配识别结果…",
+    "empty": "未识别出音乐，请确认声音清晰后重试",
     "start": "开始识别",
+    "stop": "停止识别",
+    "retry": "重新识别",
+    "again": "继续识别",
+    "resultCount": "识别到 {count} 首可能匹配的歌曲",
+    "lyricSyncHint": "歌词会从识别位置继续滚动，音源暂停或跳转后可能产生偏差",
+    "matchedAt": "识别位置 {time}",
+    "lyricLoading": "正在加载对应歌词…",
+    "play": "播放此歌曲",
+    "error": {
+      "unsupported": "当前平台不支持音频采集",
+      "permission": "无法获得音频捕获权限，请重新识别",
+      "noAudio": "没有检测到可捕获的音频",
+      "capture": "音频捕获失败，请稍后重试",
+      "fingerprint": "音频指纹生成失败，请稍后重试",
+      "network": "识曲服务请求失败，请检查网络后重试"
+    },
+    "noLyric": "暂无歌词",
+    "favorite": "收藏",
+    "unfavorite": "取消收藏"
+  },
+  "recognition": {
     "sourceLabel": "音频来源",
     "hint": {
       "system": "我们会采集系统中的一小段声音进行识别",
@@ -253,28 +280,6 @@
     "source": {
       "system": "系统声音",
       "microphone": "麦克风"
-    },
-    "phase": {
-      "capturing": "正在收听…",
-      "fingerprinting": "正在生成指纹…",
-      "matching": "正在匹配曲库…"
-    },
-    "empty": "没有识别到歌曲，请靠近声源重试",
-    "retry": "再试一次",
-    "cancel": "取消",
-    "play": "播放",
-    "unavailable": "当前设备不支持听歌识曲",
-    "searching": "搜索此歌曲",
-    "error": {
-      "unsupported": "当前平台不支持本机采集",
-      "no-device": "未找到可用的音频设备",
-      "permission-denied": "请在系统设置中允许 SPlayer 录制{source}",
-      "capture-failed": "音频采集失败",
-      "silent-input": "没有采集到声音，请检查音频输出",
-      "silent-system-mac": "未采集到系统声音。请确认其他应用正在播放，并在系统设置的「隐私与安全性」中允许 SPlayer 录制系统音频",
-      "network": "匹配服务不可用，请稍后重试",
-      "afp-unavailable": "音频指纹库不可用",
-      "unknown": "识别失败，请重试"
     }
   },
   "home": {

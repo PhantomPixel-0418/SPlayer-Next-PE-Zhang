@@ -8,6 +8,7 @@ import { useMessageStore } from "@/stores/message";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
 import { useUserStore } from "@/stores/user";
+import { useAudioRecognitionStore } from "@/stores/audioRecognition";
 import type { DropdownMenuItem } from "@/components/ui/SDropdownMenu.vue";
 import IconSun from "~icons/lucide/sun";
 import IconMoon from "~icons/lucide/moon";
@@ -18,6 +19,7 @@ import IconSettings from "~icons/lucide/settings";
 import IconScaling from "~icons/lucide/scaling";
 
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 const { show: showSettings } = useSettingsDialog();
 const theme = useThemeStore();
@@ -26,6 +28,7 @@ const message = useMessageStore();
 const media = useMediaStore();
 const settings = useSettingsStore();
 const user = useUserStore();
+const audioRecognition = useAudioRecognitionStore();
 const messageOpen = ref(false);
 const messageConversationOpen = ref(false);
 const { isBorderless } = useWindowControls();
@@ -37,6 +40,15 @@ const messageDrawerBottom = computed(() => {
   if (!media.track) return "12px";
   return settings.appearance.layoutMode === "floating" ? "116px" : "92px";
 });
+
+/** 打开听歌识曲页，空闲时回到选项界面而不立即开始识别 */
+const openAudioRecognition = (): void => {
+  if (!audioRecognition.isActive) {
+    audioRecognition.stop();
+    audioRecognition.results = [];
+  }
+  if (route.name !== "audio-recognition") void router.push({ name: "audio-recognition" });
+};
 
 /** 一键标记所有消息已读 */
 const markAllMessagesRead = async (): Promise<void> => {
@@ -167,6 +179,19 @@ onBeforeUnmount(() => {
         <template #icon><IconLucideChevronRight /></template>
       </SButton>
       <NavSearch />
+      <SButton
+        class="app-no-drag"
+        :type="route.name === 'audio-recognition' ? 'primary' : 'default'"
+        variant="tertiary"
+        circle
+        :size="40"
+        :icon-size="20"
+        :title="t('nav.audioRecognition')"
+        :aria-label="t('nav.audioRecognition')"
+        @click="openAudioRecognition"
+      >
+        <template #icon><IconLucideMicVocal /></template>
+      </SButton>
       <SButton
         v-if="update.hasUpdate"
         class="app-no-drag lt-md:hidden shrink-0"

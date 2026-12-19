@@ -567,8 +567,11 @@ const api = {
       subscribe<CloudUploadProgress>("cloud:upload-progress", callback),
   },
   lyricEnhancement: {
-    enhance: (request: LyricEnhancementRequest) =>
-      ipcRenderer.invoke("lyricEnhancement:enhance", request),
+    enhance: (request: LyricEnhancementRequest, requestId?: string) =>
+      ipcRenderer.invoke("lyricEnhancement:enhance", request, requestId),
+    preview: (request: LyricEnhancementRequest, requestId?: string) =>
+      ipcRenderer.invoke("lyricEnhancement:preview", request, requestId),
+    cancel: (requestId: string) => ipcRenderer.send("lyricEnhancement:cancel", requestId),
     clearCache: () => ipcRenderer.invoke("lyricEnhancement:clearCache"),
   },
   lyrics: {
@@ -858,16 +861,21 @@ const api = {
     isSupported: () => ipcRenderer.invoke("recognition:isSupported"),
     /**
      * 启动一次识别
-     * @param config - 采集来源与时长
+     * @param config - 采集来源、时长与轮次标识
      */
     start: (config: RecognitionConfig) => ipcRenderer.invoke("recognition:start", config),
-    /** 取消当前识别 */
-    cancel: () => ipcRenderer.invoke("recognition:cancel"),
+    /**
+     * 取消当前识别
+     * @param runId - 可选轮次标识，主进程据此忽略过期取消
+     */
+    cancel: (runId?: string) => ipcRenderer.invoke("recognition:cancel", runId),
     /**
      * 提交渲染进程采集的麦克风 PCM（macOS/Linux 路径）
      * @param pcm - 8 kHz 单声道样本
+     * @param runId - 本轮识别标识
      */
-    submitPcm: (pcm: Float32Array) => ipcRenderer.invoke("recognition:submitPcm", pcm),
+    submitPcm: (pcm: Float32Array, runId: string) =>
+      ipcRenderer.invoke("recognition:submitPcm", pcm, runId),
     /**
      * 订阅识别进度事件
      * @param callback - 进度 / 结果 / 错误

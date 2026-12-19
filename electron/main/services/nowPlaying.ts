@@ -126,6 +126,7 @@ export const update = (track: Track | null, lyric: LyricLine[], source: LyricDat
     currentLyricOffsetMs = readOffset(track?.id, source);
     emitter.emit("lyric-offset-change", {
       trackId: track?.id ?? null,
+      source,
       offsetMs: currentLyricOffsetMs,
     });
   }
@@ -220,7 +221,7 @@ export const setLyricOffset = (trackId: string, offsetMs: number): void => {
   // 影响当前曲目则更新运行时缓存并广播
   if (currentTrack && currentTrack.id === trackId) {
     currentLyricOffsetMs = value;
-    emitter.emit("lyric-offset-change", { trackId, offsetMs: value });
+    emitter.emit("lyric-offset-change", { trackId, source: currentSource, offsetMs: value });
   }
 };
 
@@ -273,7 +274,7 @@ export const clear = (): void => {
     emitter.emit("like-state-change", { liked: false });
   }
   emitter.emit("lyric-change", snapshot());
-  emitter.emit("lyric-offset-change", { trackId: null, offsetMs: 0 });
+  emitter.emit("lyric-offset-change", { trackId: null, source: null, offsetMs: 0 });
 };
 
 /** 订阅歌曲切换 */

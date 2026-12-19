@@ -28,8 +28,13 @@ export interface RecognitionCandidate {
   artists: string[];
   album?: string;
   cover?: string;
-  /** 在音频片段中的起始时间（秒） */
-  startTime?: number;
+  /** 命中的音频片段在候选歌曲中的起始位置（毫秒）；接口未给出时为 null */
+  startTime?: number | null;
+  /**
+   * 结果产生时推算的候选歌曲播放位置（毫秒）
+   * 未识别出位置时为 null
+   */
+  positionAtResult?: number | null;
 }
 
 /** 识别错误 */
@@ -40,6 +45,8 @@ export interface RecognitionError {
 
 /** 广播给渲染进程的识别事件 */
 export interface RecognitionEvent {
+  /** 本轮识别标识，渲染进程据此过滤过期事件 */
+  runId: string;
   phase: RecognitionPhase;
   /** capturing 阶段的音量（RMS，0-1） */
   level?: number;
@@ -51,6 +58,8 @@ export interface RecognitionEvent {
 
 /** 启动识别会话的配置 */
 export interface RecognitionConfig {
+  /** 本轮识别标识，由渲染进程生成并随事件回传 */
+  runId: string;
   source: RecognitionSource;
   /** 最大采集时长（毫秒） */
   durationMs: number;
@@ -60,7 +69,7 @@ export interface RecognitionConfig {
 export interface RecognitionApi {
   isSupported: () => Promise<boolean>;
   start: (config: RecognitionConfig) => Promise<unknown>;
-  cancel: () => Promise<unknown>;
-  submitPcm: (pcm: Float32Array) => Promise<unknown>;
+  cancel: (runId?: string) => Promise<unknown>;
+  submitPcm: (pcm: Float32Array, runId: string) => Promise<unknown>;
   onEvent: (callback: (event: RecognitionEvent) => void) => () => void;
 }

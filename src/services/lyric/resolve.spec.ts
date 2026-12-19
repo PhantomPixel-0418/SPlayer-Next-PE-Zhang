@@ -377,6 +377,40 @@ describe("resolveOnlineByPreference 候选验证", () => {
     expect(mockRememberMatch).toHaveBeenCalledWith(track, "qqmusic", "alt");
   });
 
+  it("首个结果被展示过滤判空时仍验证并回退同平台候选", async () => {
+    mockPlatforms({
+      netease: { format: "lrc", content: plainLyric() },
+      qqmusic: { format: "qrc", content: timedLyric("other") },
+    });
+    mockSearchCandidates.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          platform: "qqmusic",
+          id: "alt",
+          name: "Song song (Version)",
+          artist: "Artist",
+          tags: ["name", "artist"],
+          best: false,
+          autoMatched: false,
+        },
+      ],
+    });
+    mockMatchById.mockResolvedValue({
+      ok: true,
+      data: { platform: "qqmusic", format: "qrc", content: timedLyric() },
+    });
+
+    const result = await resolveOnlineByPreference(createTrack("song"), {
+      isUsable: (lyric) => !lyric.input.content.includes("other"),
+    });
+
+    expect(result?.source.platform).toBe("qqmusic");
+    expect(result?.source.format).toBe("qrc");
+    expect(mockSearchCandidates).toHaveBeenCalledTimes(1);
+    expect(mockMatchById).toHaveBeenCalledWith("qqmusic", "alt", expect.anything(), false);
+  });
+
   it("基准不足以判断时保留基准", async () => {
     mockPlatforms({
       netease: { format: "lrc", content: "[00:01.00]纯音乐，请欣赏" },
@@ -496,6 +530,48 @@ describe("resolveOnlineByPreference 候选验证", () => {
     expect(mockRequestPlatformLyric).toHaveBeenCalledTimes(2);
   });
 
+  it("自身平台歌词被内容过滤判为无效时继续使用其他平台歌词", async () => {
+    mockPlatforms({
+      netease: { format: "lrc", content: plainLyric() },
+      qqmusic: { format: "qrc", content: timedLyric() },
+    });
+
+    const result = await resolveOnlineByPreference(createTrack("song"), {
+      isUsable: (lyric) => lyric.source.platform === "qqmusic",
+    });
+
+    expect(result?.source.platform).toBe("qqmusic");
+  });
+
+  it("关闭智能优先时自身平台被过滤为空后继续尝试后续平台", async () => {
+    useSettingsStore().lyric.smartPreferOnline = false;
+    mockPlatforms({
+      netease: { format: "lrc", content: plainLyric() },
+      qqmusic: { format: "qrc", content: timedLyric() },
+    });
+
+    const result = await resolveOnlineByPreference(createTrack("song"), {
+      isUsable: (lyric) => lyric.source.platform === "qqmusic",
+    });
+
+    expect(result?.source.platform).toBe("qqmusic");
+  });
+
+  it("显式首选平台被过滤为空时回退到其他平台", async () => {
+    useSettingsStore().lyric.lyricSourcePreference = "qqmusic";
+    useSettingsStore().lyric.smartPreferOnline = false;
+    mockPlatforms({
+      netease: { format: "lrc", content: plainLyric() },
+      qqmusic: { format: "qrc", content: timedLyric() },
+    });
+
+    const result = await resolveOnlineByPreference(createTrack("song"), {
+      isUsable: (lyric) => lyric.source.platform === "netease",
+    });
+
+    expect(result?.source.platform).toBe("netease");
+  });
+
   it("本地歌词作为基准，内容不同的在线歌词不覆盖", async () => {
     mockPlatforms({ qqmusic: { format: "qrc", content: timedLyric("other") } });
 
@@ -576,6 +652,37 @@ describe("resolveTTMLOverlay 版本校验", () => {
     const result = await resolveTTMLOverlay(createTrack("song"), baseline);
 
     expect(result?.source).toMatchObject({ source: "online", format: "ttml" });
+  });
+
+  it("直取结果被内容过滤判为无效时跳过，命中后续平台的 TTML", async () => {
+    mockRequestTTMLOverlay.mockImplementation(async (_track: Track, platform: string) =>
+      platform === "netease"
+        ? { ok: true, data: otherVersionTTML() }
+        : { ok: true, data: plainTTML() },
+    );
+
+    const result = await resolveTTMLOverlay(
+      createTrack("song"),
+      null,
+      (lyric) => lyric.input.content === plainTTML(),
+    );
+
+    expect(result?.input.content).toBe(plainTTML());
+    expect(mockRequestTTMLSearch).not.toHaveBeenCalled();
+  });
+
+  it("直取结果全部无效时回退到搜索", async () => {
+    mockRequestTTMLOverlay.mockResolvedValue({ ok: true, data: otherVersionTTML() });
+    mockRequestTTMLSearch.mockResolvedValue({ ok: true, data: plainTTML() });
+
+    const result = await resolveTTMLOverlay(
+      createTrack("song"),
+      null,
+      (lyric) => lyric.input.content === plainTTML(),
+    );
+
+    expect(result?.input.content).toBe(plainTTML());
+    expect(mockRequestTTMLSearch).toHaveBeenCalled();
   });
 });
 

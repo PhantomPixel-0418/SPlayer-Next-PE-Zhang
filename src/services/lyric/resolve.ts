@@ -175,7 +175,27 @@ interface OnlinePreferenceOptions {
   shouldContinue?: () => boolean;
   /** 后台场景逐个请求，结果已无法被超越时不再请求后续平台 */
   sequential?: boolean;
+  /** 候选经调用方展示过滤后是否仍有内容，未提供时不过滤，保持通用加载路径原有行为 */
+  isUsable?: (result: ResolvedLyric) => boolean;
 }
+
+/**
+ * 判断候选歌词是否通过调用方展示过滤
+ * @param result - 在线或已解析的歌词候选
+ * @param isUsable - 调用方自定义的展示过滤
+ * @returns 候选是否可用，未提供过滤时恒为 true
+ */
+const isUsableResult = (
+  result: OnlineResult | ResolvedLyric,
+  isUsable?: (lyric: ResolvedLyric) => boolean,
+): boolean => {
+  if (!isUsable) return true;
+  const lyric: ResolvedLyric =
+    "pinned" in result
+      ? result
+      : { source: { ...result.source, source: "online" }, input: result.input };
+  return isUsable(lyric);
+};
 
 /**
  * 以歌曲自身平台或已有歌词为基准，从其余平台选出通过验证的最优歌词
@@ -204,9 +224,11 @@ const resolveVerifiedOnline = async (
       ? []
       : others.map((platform) => [platform, resolvePlatformLyric(platform, track)] as const),
   );
-  const own = ownPlatform ? await resolvePlatformLyric(ownPlatform, track) : null;
+  const resolvedOwn = ownPlatform ? await resolvePlatformLyric(ownPlatform, track) : null;
   if (!isCurrent()) return null;
-  if (own) options.onCandidate?.(own);
+  // 自身平台歌词经展示过滤后为空时不能作为基准，否则会挡住其他平台的有效歌词
+  const own = resolvedOwn && isUsableResult(resolvedOwn, options.isUsable) ? resolvedOwn : null;
+  if (own) options.onCandidate?.({ source: own.source, input: own.input });
 
   const baseline = options.local ?? own;
   const baselineLines = baseline
@@ -223,6 +245,7 @@ const resolveVerifiedOnline = async (
   const evaluate = async (platform: Platform): Promise<void> => {
     const result = await (requests.get(platform) ?? resolvePlatformLyric(platform, track));
     if (!isCurrent()) return;
+    // 首个结果仍先验证并触发同平台回退搜索，最终只提交可展示的候选
     if (result) {
       const lines = parseMainLines(result.source.format, result.input.content);
       // 没有真实逐字时间的候选只相当于普通 LRC
@@ -246,7 +269,7 @@ const resolveVerifiedOnline = async (
           accepted = fallback?.result ?? null;
           acceptedRank = fallback ? rankOf(fallback.lines, fallback.result.source.format) : rank;
         }
-        if (accepted && acceptedRank < bestRank) {
+        if (accepted && acceptedRank < bestRank && isUsableResult(accepted, options.isUsable)) {
           best = accepted;
           bestRank = acceptedRank;
         }
@@ -292,7 +315,7 @@ export const resolveOnlineByPreference = async (
   if (preference !== "auto") {
     const preferred = await resolvePlatformLyric(preference, track);
     if (!isCurrent()) return null;
-    if (preferred) return preferred;
+    if (preferred && isUsableResult(preferred, options.isUsable)) return preferred;
   }
 
   const order = settings.lyric.lyricSourceOrder ?? DEFAULT_LYRIC_SOURCE_ORDER;
@@ -317,7 +340,8 @@ export const resolveOnlineByPreference = async (
   for (const platform of ownFirst) {
     const result = await resolvePlatformLyric(platform, track);
     if (!isCurrent()) return null;
-    if (result) return result;
+    // 首个有歌词但展示后为空的平台继续尝试下一个，避免结果被丢弃后不再回退
+    if (result && isUsableResult(result, options.isUsable)) return result;
   }
   return null;
 };
@@ -345,11 +369,13 @@ export interface LyricBaseline {
  * ID 直取是精确匹配，直接采用；搜索是模糊匹配，有基准歌词时需比对版本
  * @param track - 歌曲信息
  * @param baseline - 当前展示的主歌词，没有歌词时为 null
+ * @param isUsable - 可选内容过滤，直取结果都无内容时继续尝试搜索
  * @returns 可用的 TTML 歌词，无覆盖版本时为 null
  */
 export const resolveTTMLOverlay = async (
   track: Track,
   baseline: LyricBaseline | null,
+  isUsable?: (lyric: ResolvedLyric) => boolean,
 ): Promise<ResolvedLyric | null> => {
   if (track.source === "plugin") return null;
   if (!shouldTryTTMLByFormat(baseline?.format ?? null)) return null;
@@ -359,15 +385,15 @@ export const resolveTTMLOverlay = async (
       response: await requestTTMLOverlay(track, platform),
     })),
   );
-  const match = candidates.find(
-    (candidate): candidate is typeof candidate & { response: { ok: true; data: string } } =>
-      candidate.response.ok && !!candidate.response.data,
-  );
-  if (match) {
-    return {
-      source: { source: "online", format: "ttml", platform: match.platform },
-      input: { content: match.response.data },
+  const usable = (lyric: ResolvedLyric): boolean => (isUsable ? isUsable(lyric) : true);
+  // 逐个检查直取结果，首个无效时继续下一个平台，而不是直接放弃覆盖版本
+  for (const candidate of candidates) {
+    if (!candidate.response.ok || !candidate.response.data) continue;
+    const lyric: ResolvedLyric = {
+      source: { source: "online", format: "ttml", platform: candidate.platform },
+      input: { content: candidate.response.data },
     };
+    if (usable(lyric)) return lyric;
   }
   const searched = await requestTTMLSearch(track);
   if (!searched.ok || !searched.data) return null;
@@ -377,7 +403,7 @@ export const resolveTTMLOverlay = async (
   };
   const baselineLines = baseline ? parseMainLines(baseline.format, baseline.content) : [];
   // 无基准时无从比较，与平台搜索的处理保持一致
-  if (baselineLines.length === 0) return lyric;
+  if (baselineLines.length === 0) return usable(lyric) ? lyric : null;
   return verifyCandidate(baselineLines, parseMainLines("ttml", searched.data), lyric, track);
 };
 

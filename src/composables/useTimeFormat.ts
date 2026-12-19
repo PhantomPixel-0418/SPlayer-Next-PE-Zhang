@@ -13,8 +13,34 @@ const timeFormatConfig: Record<TimeFormat, [TimeDisplayType, TimeDisplayType]> =
   "current-remaining": ["current", "remaining"],
 };
 
+/** 读取时间格式配置，未知值回退到默认的已播放/总时长 */
+const resolveTimeFormatConfig = (timeFormat: TimeFormat): [TimeDisplayType, TimeDisplayType] =>
+  timeFormatConfig[timeFormat] ?? timeFormatConfig["current-total"];
+
 // 所有的歌曲播放时间显示格式
 const timeFormats = Object.keys(timeFormatConfig) as TimeFormat[];
+
+/** 按时间格式设置渲染两个时间值，供时间源非全局播放器状态的场景（如识曲结果）使用 */
+export const formatTimePairFor = (
+  timeFormat: TimeFormat,
+  currentMs: number,
+  totalMs: number,
+): string => {
+  const [left, right] = resolveTimeFormatConfig(timeFormat);
+  const render = (type: TimeDisplayType): string => {
+    switch (type) {
+      case "current":
+        return formatTime(currentMs);
+      case "total":
+        return formatTime(totalMs);
+      case "remaining":
+        return "-" + formatTime(Math.max(0, totalMs - currentMs));
+      default:
+        return "";
+    }
+  };
+  return `${render(left)} / ${render(right)}`;
+};
 
 /**
  * 歌曲播放时间格式化
