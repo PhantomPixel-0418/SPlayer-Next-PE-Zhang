@@ -869,3 +869,114 @@ test("清缓存前进入等待的预览任务完成后不写回缓存", async (t
   }
   assert.equal(fs.existsSync(dir), false);
 });
+
+test("预览占满并发槽位时播放器增强等待空槽而不失败", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<{ prompt: string; resolve: (response: Response) => void }> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: async (_url, options) => {
+      const prompt = JSON.parse(options!.body as string).messages[0].content as string;
+      return await new Promise<Response>((resolve) => {
+        pending.push({ prompt, resolve });
+      });
+    },
+  });
+  /** 等待指定数量的模型请求进入在途状态 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  /** 生成同时需要翻译、发音与注音的播放器请求 */
+  const multiTaskRequest = (versionKey: string): LyricEnhancementRequest => ({
+    ...input(),
+    versionKey,
+    pronunciation: true,
+    pronunciationGranularity: "line",
+    ruby: true,
+    lines: [
+      {
+        ...input().lines[0],
+        language: "ja",
+        words: [{ word: "君", startTime: 0, endTime: 1 }],
+      },
+    ],
+  });
+  /** 按任务类型返回合法补丁 */
+  const patchFor = (prompt: string): Response => {
+    if (prompt.includes("song translation and localization expert")) {
+      return openai([{ id: 0, translation: "hello" }]);
+    }
+    if (prompt.includes("Add hiragana ruby readings")) {
+      return openai([{ id: 0, ruby: { "0": "きみ" } }]);
+    }
+    return openai([{ id: 0, romanLyric: "kimi" }]);
+  };
+  const previews = Array.from({ length: 4 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `preview-${index}` }, undefined, {
+      preview: true,
+    }),
+  );
+  await waitForRequests(4);
+  const oldPlayer = service.enhanceLyrics(multiTaskRequest("player-old"));
+  await waitForRequests(7);
+  const newPlayer = service.enhanceLyrics(multiTaskRequest("player-new"));
+  await waitForRequests(8);
+  assert.equal(pending.length, 8);
+  const totalRequests = 10;
+  for (let index = 0; index < totalRequests; index++) {
+    const request = pending[index];
+    assert.ok(request, `第 ${index + 1} 个模型请求未及时发出`);
+    request.resolve(patchFor(request.prompt));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const results = await Promise.all([...previews, oldPlayer, newPlayer]);
+  for (const result of results) {
+    assert.deepEqual(result.warnings, []);
+  }
+  assert.equal(results.at(-1)!.lines[0].translatedLyric, "hello");
+  assert.equal(results.at(-1)!.lines[0].romanLyric, "kimi");
+  assert.equal(pending.length, totalRequests);
+});
+
+test("取消等待模型配置时立即返回原歌词并忽略迟到的配置拒绝", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let rejectModel!: (reason: Error) => void;
+  let modelReads = 0;
+  let fetchCalls = 0;
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: () => {
+      modelReads++;
+      return new Promise((_resolve, reject) => {
+        rejectModel = reject;
+      });
+    },
+    fetch: async () => {
+      fetchCalls++;
+      return openai([{ id: 0, translation: "hello" }]);
+    },
+  });
+  const controller = new AbortController();
+  const pending = service.enhanceLyrics(input(), controller.signal);
+  for (let i = 0; i < 100 && modelReads === 0; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(modelReads, 1);
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.lines[0].translatedLyric, "");
+  assert.deepEqual(result.warnings, []);
+  assert.equal(fetchCalls, 0);
+  rejectModel(new Error("迟到的模型配置读取失败"));
+  await new Promise((resolve) => setImmediate(resolve));
+});

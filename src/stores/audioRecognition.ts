@@ -33,7 +33,7 @@ export interface AudioRecognitionMatch {
 export interface AudioRecognitionResult extends AudioRecognitionMatch {
   /** 收到识曲结果时，候选歌曲推算到的播放位置（毫秒） */
   positionAtResult: number | null;
-  /** 收到结果的本地时间戳，用于继续推进歌词 */
+  /** 收到结果时的单调时钟读数（performance.now，毫秒），用于继续推进歌词且不受系统时钟调整影响 */
   resultTimestamp: number;
 }
 
@@ -133,7 +133,7 @@ export const useAudioRecognitionStore = defineStore("audioRecognition", () => {
     candidates: RecognitionCandidate[],
     token: number,
   ): Promise<void> => {
-    const resultTimestamp = Date.now();
+    const resultTimestamp = performance.now();
     // 同一歌曲可能在候选列表重复出现，按 songId 去重并保留首个候选，避免结果列表 key 重复
     const seen = new Set<string>();
     const uniqueCandidates = candidates.filter((candidate) => {

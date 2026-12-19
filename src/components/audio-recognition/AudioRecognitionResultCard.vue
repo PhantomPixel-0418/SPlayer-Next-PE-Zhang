@@ -81,15 +81,37 @@ const resolveRecognitionLyric = async (
   track: AudioRecognitionResult["track"],
   isCurrent: () => boolean,
 ): Promise<ResolvedLyric | null> => {
-  /** 按格式优先级渐进展示候选，与全屏播放的抢占逻辑一致 */
-  const showCandidate = (lyric: ResolvedLyric): void => {
-    if (!isCurrent()) return;
-    if (!isDisplayableLyric(lyric)) return;
-    const current = activeLyric.value;
-    if (current && !isBetterFormat(lyric.source.format, current.source.format)) return;
-    if (current === lyric) return;
-    activeLyric.value = lyric;
-    void processLyric(lyric);
+  /** 只按可展示性过滤候选，不改动当前展示的歌词来源 */
+  const acceptCandidate = (lyric: ResolvedLyric | null): ResolvedLyric | null =>
+    pickDisplayableLyric(lyric);
+  /** 在线与插件两路各自解析时，记录实际用于展示且格式最优先的候选 */
+  let fallback: ResolvedLyric | null = null;
+  /** 展示优先级比较与实际展示是否已提交分开，避免新来源的偏移与贡献者领先于歌词行更新 */
+  let submitted: ResolvedLyric | null = null;
+  /**
+   * 按格式优先级渐进展示候选，与全屏播放的抢占逻辑一致
+   * @param lyric - 待展示候选
+   * @param online - 候选是否来自在线平台路径
+   * @returns 是否被接受
+   */
+  const showCandidate = (lyric: ResolvedLyric, online = false): boolean => {
+    const accepted = acceptCandidate(lyric);
+    if (!accepted) return false;
+    if (!isCurrent()) return true;
+    if (submitted) {
+      if (submitted === accepted) return true;
+      const better =
+        isBetterFormat(accepted.source.format, submitted.source.format) ||
+        // 插件优选：在线候选只在格式更优时替换插件，插件候选同格式时替换正在复核的在线候选
+        (!online &&
+          submitted.source.source === "online" &&
+          submitted.source.format === accepted.source.format);
+      if (!better) return false;
+    }
+    submitted = accepted;
+    fallback = accepted;
+    void processLyric(accepted);
+    return true;
   };
   const userLyric = pickDisplayableLyric(await resolveUserLyric(track));
   if (!isCurrent()) return null;
@@ -109,52 +131,56 @@ const resolveRecognitionLyric = async (
     base = pickDisplayableLyric(
       await resolveStreamingByPreference(track, {
         shouldContinue: isCurrent,
-        onCandidate: showCandidate,
+        onCandidate: (lyric) => void showCandidate(lyric),
       }),
     );
   } else if (isPlatform(track.source)) {
     const online = await resolveOnlineByPreference(track, {
       shouldContinue: isCurrent,
-      onCandidate: showCandidate,
+      onCandidate: (lyric) => void showCandidate(lyric, true),
+      // 排除规则或解析后为空的首选平台不再挡住其余平台的歌词
+      isUsable: isDisplayableLyric,
     });
     base = pickDisplayableLyric(online ? { source: online.source, input: online.input } : null);
   } else if (track.source === "local") {
     base = pickDisplayableLyric(await resolveLocalExternalLyrics(track));
   }
   if (!isCurrent()) return null;
+  if (base) showCandidate(base, true);
   if (pluginTask) {
+    // 在线与插件两路各自就绪即展示，较慢的插件只在格式更优时替换在线候选
     const plugin = pickDisplayableLyric(await pluginTask);
     if (!isCurrent()) return null;
-    if (plugin && (!base || isBetterFormat(plugin.source.format, base.source.format))) {
-      base = plugin;
-    }
+    if (plugin) showCandidate(plugin);
   } else if (!base) {
     const plugin = pickDisplayableLyric(await resolvePluginLyric(track));
     if (!isCurrent()) return null;
-    if (plugin) base = plugin;
+    if (plugin) showCandidate(plugin);
   }
-  if (base) showCandidate(base);
+  const resolvedBase = fallback as ResolvedLyric | null;
   const shouldTryTTML =
-    !base || (base.source.source === "online" && base.source.format !== "ttml" && !base.pinned);
-  if (shouldTryTTML) {
-    const ttml = pickDisplayableLyric(
-      await resolveTTMLOverlay(
-        track,
-        base
-          ? {
-              format: base.source.format,
-              content: base.input.content,
-            }
-          : null,
-      ),
-    );
-    if (!isCurrent()) return null;
-    if (ttml && (!base || isBetterFormat(ttml.source.format, base.source.format))) {
-      base = ttml;
-      showCandidate(ttml);
-    }
+    !resolvedBase ||
+    (resolvedBase.source.source === "online" &&
+      resolvedBase.source.format !== "ttml" &&
+      !resolvedBase.pinned);
+  if (!shouldTryTTML) return resolvedBase;
+  // TTML 升级前校验展示有效性，直取结果都无效时回退搜索，已有基础歌词时保持不变
+  const ttml = pickDisplayableLyric(
+    await resolveTTMLOverlay(
+      track,
+      resolvedBase
+        ? { format: resolvedBase.source.format, content: resolvedBase.input.content }
+        : null,
+      isDisplayableLyric,
+    ),
+  );
+  if (!isCurrent()) return null;
+  if (ttml && (!resolvedBase || isBetterFormat(ttml.source.format, resolvedBase.source.format))) {
+    showCandidate(ttml);
+    return ttml;
   }
-  return base;
+  if (!resolvedBase) lyricLoading.value = false;
+  return resolvedBase;
 };
 
 const lyricAuthors = ref<string[]>([]);
@@ -183,6 +209,7 @@ const candidateLyricOffset = computed(() => {
 const loadLyric = async (): Promise<void> => {
   const token = ++loadToken;
   renderToken += 1;
+  const baseRenderToken = renderToken;
   cancelPendingEnhancement();
   activeLyric.value = null;
   lyricLines.value = [];
@@ -193,8 +220,10 @@ const loadLyric = async (): Promise<void> => {
   } catch {
     // 歌词预览失败不影响识曲候选本身
   } finally {
-    // 已有首个候选时保持加载态，等首版歌词处理完成后再结束
-    if (token === loadToken && !activeLyric.value) lyricLoading.value = false;
+    // 已有首个候选或候选仍在处理中时保持加载态，等首版歌词处理完成后再结束
+    if (token === loadToken && !activeLyric.value && renderToken === baseRenderToken) {
+      lyricLoading.value = false;
+    }
   }
 };
 
@@ -207,7 +236,7 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
     const { source, input } = resolved;
     const parsed = parseLyricForDisplay({ source, input, track: props.result.track });
     const baseLines = parsed.lines;
-    lyricAuthors.value = parsed.authors;
+    const authors = parsed.authors;
     const { locale, lyric: lyricSettings } = settings;
     const cjkMode = lyricSettings.cjkTransform;
     const needsCjkTransform = cjkMode !== "none";
@@ -242,6 +271,9 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
       }
     }
     if (token !== renderToken) return;
+    // 来源、贡献者与基础歌词行在同一轮 token 校验后统一提交，避免偏移与作者先切到新来源
+    activeLyric.value = resolved;
+    lyricAuthors.value = authors;
     lyricInitialTime.value = getLyricTime();
     lyricLines.value = transformed;
     lyricLoading.value = false;
@@ -359,9 +391,16 @@ const searchSame = (): void => {
   });
 };
 
+/** 候选曲目总时长（毫秒），详情未返回时长时用正在播放的同一首歌补全，保证时长文案仍可显示 */
+const trackTotalMs = computed(() => {
+  const duration = props.result.track.duration ?? 0;
+  if (duration > 0) return duration;
+  return props.controlled ? status.duration : 0;
+});
+
 /** 获取候选歌词当前的非响应式时间，超出歌曲总时长时按总时长封顶 */
 const getTimelineCurrentTime = (): number | null => {
-  const total = props.result.track.duration ?? 0;
+  const total = trackTotalMs.value;
   if (props.controlled) {
     const position = getPlayerCurrentTime();
     return total > 0 ? Math.min(position, total) : position;
@@ -369,7 +408,7 @@ const getTimelineCurrentTime = (): number | null => {
   if (props.result.positionAtResult === null) return null;
   const position = Math.max(
     0,
-    props.result.positionAtResult + Math.max(0, Date.now() - props.result.resultTimestamp),
+    props.result.positionAtResult + Math.max(0, performance.now() - props.result.resultTimestamp),
   );
   return total > 0 ? Math.min(position, total) : position;
 };
@@ -386,7 +425,7 @@ let lyricHasTimelineTime = false;
 /** 同步歌词引擎时间与右下角时间文案 */
 const syncTimeline = (force = false, seek = false): void => {
   const currentTime = getTimelineCurrentTime();
-  const total = props.result.track.duration ?? 0;
+  const total = trackTotalMs.value;
   const offset = candidateLyricOffset.value;
   if (currentTime === null) {
     currentTimeText.value = "";
@@ -476,7 +515,7 @@ watch([() => status.isPlaying, () => status.speed], () => {
   if (props.controlled) syncTimeline(true);
 });
 
-watch([() => settings.player.timeFormat, () => props.result.track.duration], () => {
+watch([() => settings.player.timeFormat, trackTotalMs], () => {
   syncTimeline(true);
 });
 

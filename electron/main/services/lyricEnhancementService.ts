@@ -34,8 +34,8 @@ interface InflightEnhancement {
   preview: boolean;
 }
 
-/** 等待预览并发槽位的调用方 */
-interface PreviewWaiter {
+/** 等待模型并发槽位的调用方 */
+interface SlotWaiter {
   resolve: () => void;
   reject: (error: Error) => void;
   signal?: AbortSignal;
@@ -149,12 +149,13 @@ export const createLyricEnhancementService = (options: {
 }) => {
   const { cacheDir, getActiveAiModel, log } = options;
   const inflight = new Map<string, InflightEnhancement>();
-  const previewQueue: PreviewWaiter[] = [];
+  const playerQueue: SlotWaiter[] = [];
+  const previewQueue: SlotWaiter[] = [];
   let cacheGeneration = 0;
 
-  /** 唤醒全部预览等待者重新竞争槽位，未获得槽位者会重新排队 */
-  const wakePreviewWaiters = (): void => {
-    const waiters = previewQueue.splice(0);
+  /** 唤醒等待槽位的调用方，播放器请求优先于预览重新竞争空闲槽位 */
+  const wakeSlotWaiters = (): void => {
+    const waiters = [...playerQueue.splice(0), ...previewQueue.splice(0)];
     for (const waiter of waiters) {
       if (waiter.signal && waiter.onAbort)
         waiter.signal.removeEventListener("abort", waiter.onAbort);
@@ -163,26 +164,61 @@ export const createLyricEnhancementService = (options: {
   };
 
   /**
-   * 等待预览并发槽位，队列满时拒绝，取消时移出等待队列
+   * 等待模型并发槽位，预览队列满时拒绝，取消时移出等待队列
    * @param signal - 调用者取消信号
+   * @param preview - 是否由识曲预览发起
    * @returns 槽位空出后的 Promise
    */
-  const waitForPreviewSlot = (signal?: AbortSignal): Promise<void> => {
+  const waitForSlot = (signal: AbortSignal | undefined, preview: boolean): Promise<void> => {
     signal?.throwIfAborted();
-    if (previewQueue.length >= MAX_PREVIEW_QUEUE) {
+    const queue = preview ? previewQueue : playerQueue;
+    if (preview && queue.length >= MAX_PREVIEW_QUEUE) {
       return Promise.reject(new Error("too many preview requests"));
     }
     return new Promise((resolve, reject) => {
-      const waiter: PreviewWaiter = { resolve, reject, signal };
+      const waiter: SlotWaiter = { resolve, reject, signal };
       if (signal) {
         waiter.onAbort = () => {
-          const index = previewQueue.indexOf(waiter);
-          if (index >= 0) previewQueue.splice(index, 1);
+          const index = queue.indexOf(waiter);
+          if (index >= 0) queue.splice(index, 1);
           reject(new Error("歌词增强请求已取消"));
         };
         signal.addEventListener("abort", waiter.onAbort, { once: true });
       }
-      previewQueue.push(waiter);
+      queue.push(waiter);
+    });
+  };
+
+  /**
+   * 等待模型配置读取完成，取消先到时立即返回 null
+   * @param signal - 调用者取消信号
+   * @returns 模型配置，取消或读取失败时为 null
+   */
+  const loadActiveModel = (signal?: AbortSignal): Promise<Model | null> => {
+    if (signal?.aborted) return Promise.resolve(null);
+    const modelPromise = Promise.resolve()
+      .then(() => getActiveAiModel())
+      .catch((cause) => {
+        if (!signal?.aborted) log?.warn("读取 AI 模型配置失败", cause);
+        return null;
+      });
+    if (!signal) return modelPromise;
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = (): void => signal.removeEventListener("abort", onAbort);
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(null);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      modelPromise.then((model) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(model);
+      });
     });
   };
 
@@ -359,7 +395,7 @@ Requirements:
         if (entry.waiters.size === 0) {
           if (inflight.get(key) === entry) {
             inflight.delete(key);
-            wakePreviewWaiters();
+            wakeSlotWaiters();
           }
           entry.controller.abort();
         }
@@ -471,8 +507,8 @@ Requirements:
         previewFull = previewInflight >= MAX_PREVIEW_INFLIGHT;
       }
       if (!totalFull && !previewFull) break;
-      if (!preview) throw new Error("too many requests");
-      await waitForPreviewSlot(signal);
+      // 槽位暂时被占用时播放器与预览都等待下一次释放，避免预览占用挤掉播放器增强
+      await waitForSlot(signal, preview);
     }
     const created: InflightEnhancement = {
       controller: new AbortController(),
@@ -501,7 +537,7 @@ Requirements:
       } finally {
         if (inflight.get(inflightKey) === created) {
           inflight.delete(inflightKey);
-          wakePreviewWaiters();
+          wakeSlotWaiters();
         }
       }
     })();
@@ -563,13 +599,7 @@ Requirements:
       }
       return { lines, warnings };
     }
-    let model: Model | null;
-    try {
-      model = await getActiveAiModel();
-    } catch (cause) {
-      log?.warn("读取 AI 模型配置失败", cause);
-      model = null;
-    }
+    const model = await loadActiveModel(signal);
     if (signal?.aborted) return { lines, warnings };
     if (!model) return { lines, warnings: [...warnings, "未配置可用的 AI 模型"] };
     log?.debug("开始歌词增强", {
