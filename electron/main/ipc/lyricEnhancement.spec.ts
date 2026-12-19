@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   enhanceLyrics: vi.fn(),
   clearCache: vi.fn(),
   snapshot: vi.fn(),
+  getMainWindow: vi.fn(),
 }));
 
 vi.mock("electron", () => ({ ipcMain: { handle: mocks.handle, on: mocks.on } }));
@@ -19,6 +20,7 @@ vi.mock("@main/services/lyricEnhancement", () => ({
   clearLyricEnhancementCache: mocks.clearCache,
 }));
 vi.mock("@main/services/nowPlaying", () => ({ snapshot: mocks.snapshot }));
+vi.mock("@main/window", () => ({ getMainWindow: mocks.getMainWindow }));
 
 import { registerLyricEnhancementIpc } from "./lyricEnhancement";
 
@@ -29,10 +31,15 @@ const currentTrack = {
   serverRevision: undefined,
 } as never;
 const currentSource = { source: "online", platform: "netease", format: "lrc" } as never;
+const currentLine = {
+  startTime: 0,
+  endTime: 1000,
+  words: [{ word: "原文", startTime: 0, endTime: 1000 }],
+} as never;
 const request: LyricEnhancementRequest = {
   versionKey: buildLyricVersionKey(currentTrack, currentSource),
   locale: "zh-CN",
-  lines: [],
+  lines: [currentLine],
   translate: false,
   pronunciation: false,
   pronunciationGranularity: "line",
@@ -40,8 +47,19 @@ const request: LyricEnhancementRequest = {
 };
 const result: LyricEnhancementResult = { lines: [], warnings: [] };
 
+/** 构造可触发销毁事件的 WebContents 替身 */
+const makeSender = (owner: number) => ({
+  id: owner,
+  once: vi.fn(),
+  removeListener: vi.fn(),
+  isDestroyed: vi.fn(() => false),
+});
+
+let mainSender = makeSender(1);
+
 /** 构造带 WebContents 标识的 IPC 事件 */
-const event = (owner: number) => ({ sender: { id: owner } }) as never;
+const event = (owner: number) =>
+  ({ sender: owner === 1 ? mainSender : makeSender(owner) }) as never;
 
 /** 注册并取得增强、预览与取消处理器 */
 const getHandlers = () => {
@@ -66,7 +84,14 @@ describe("歌词增强 IPC 请求所有权", () => {
     mocks.on.mockClear();
     mocks.enhanceLyrics.mockReset();
     mocks.snapshot.mockReset();
-    mocks.snapshot.mockReturnValue({ track: currentTrack, source: currentSource });
+    mocks.snapshot.mockReturnValue({
+      track: currentTrack,
+      source: currentSource,
+      lyric: [currentLine],
+    });
+    mainSender = makeSender(1);
+    mocks.getMainWindow.mockReset();
+    mocks.getMainWindow.mockReturnValue({ webContents: mainSender });
   });
 
   it("仅请求所有者可以取消在途增强请求", async () => {
@@ -112,16 +137,118 @@ describe("歌词增强 IPC 请求所有权", () => {
       });
     });
     const { enhance } = getHandlers();
-    const pending = Array.from({ length: 64 }, (_, index) =>
+    const pending = Array.from({ length: 32 }, (_, index) =>
       enhance(event(1), request, `limit-${index}`),
     );
-    expect(signals).toHaveLength(64);
-    await expect(enhance(event(1), request, "limit-64")).rejects.toThrow("请求过多");
+    expect(signals).toHaveLength(32);
+    await expect(enhance(event(1), request, "limit-32")).rejects.toThrow("请求过多");
     expect(signals[0]?.aborted).toBe(false);
     releases.forEach((release) => release());
-    await expect(Promise.all(pending)).resolves.toHaveLength(64);
+    await expect(Promise.all(pending)).resolves.toHaveLength(32);
     mocks.enhanceLyrics.mockResolvedValueOnce(result);
-    await expect(enhance(event(1), request, "limit-65")).resolves.toEqual(result);
+    await expect(enhance(event(1), request, "limit-33")).resolves.toEqual(result);
+  });
+
+  it("预览登记占满预览配额后不影响播放器请求登记", async () => {
+    const releases: Array<() => void> = [];
+    mocks.enhanceLyrics.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releases.push(() => resolve(result));
+        }),
+    );
+    const { enhance, preview } = getHandlers();
+    const pending = Array.from({ length: 32 }, (_, index) =>
+      preview(event(1), request, `preview-limit-${index}`),
+    );
+    await expect(preview(event(1), request, "preview-limit-32")).rejects.toThrow("请求过多");
+    mocks.enhanceLyrics.mockResolvedValueOnce(result);
+    await expect(enhance(event(1), request, "player-1")).resolves.toEqual(result);
+    releases.forEach((release) => release());
+    await expect(Promise.all(pending)).resolves.toHaveLength(32);
+  });
+
+  it("播放器类别只接受主窗口当前歌词正文的请求", async () => {
+    mocks.enhanceLyrics.mockResolvedValue(result);
+    const { enhance } = getHandlers();
+    await enhance(event(2), request, "other-window");
+    await enhance(
+      event(1),
+      {
+        ...request,
+        lines: [
+          {
+            startTime: 0,
+            endTime: 1000,
+            words: [{ word: "伪造", startTime: 0, endTime: 1000 }],
+          },
+        ] as never,
+      },
+      "mismatched-body",
+    );
+    await enhance(
+      event(1),
+      {
+        ...request,
+        lines: [{ startTime: 0, endTime: 2000, words: [] }] as never,
+      },
+      "mismatched-timeline",
+    );
+    await enhance(event(1), request, "main-window");
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ versionKey: request.versionKey }),
+      expect.any(AbortSignal),
+      { preview: true },
+    );
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ versionKey: request.versionKey }),
+      expect.any(AbortSignal),
+      { preview: true },
+    );
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ versionKey: request.versionKey }),
+      expect.any(AbortSignal),
+      { preview: true },
+    );
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(4, request, expect.any(AbortSignal), {
+      preview: false,
+    });
+  });
+
+  it("发起方销毁时取消其名下请求且不影响其他窗口", async () => {
+    const signals = new Map<string, AbortSignal>();
+    mocks.enhanceLyrics.mockImplementation((req, signal: AbortSignal) => {
+      signals.set(req.versionKey, signal);
+      return new Promise(() => {});
+    });
+    const otherSender = makeSender(2);
+    const { enhance } = getHandlers();
+    void enhance(event(1), request, "main-owner");
+    const otherRequest = {
+      ...request,
+      versionKey: buildLyricVersionKey({ id: "track-2" } as never, currentSource),
+    };
+    void enhance({ sender: otherSender } as never, otherRequest, "other-owner");
+    const mainSignal = signals.get(request.versionKey)!;
+    const otherSignal = signals.get(otherRequest.versionKey)!;
+    const destroyedCall = mainSender.once.mock.calls.find(
+      (call: unknown[]) => call[0] === "destroyed",
+    );
+    const destroyed = destroyedCall?.[1] as (() => void) | undefined;
+    expect(destroyed).toBeTypeOf("function");
+    destroyed?.();
+    expect(mainSignal.aborted).toBe(true);
+    expect(otherSignal.aborted).toBe(false);
+  });
+
+  it("显式传入无效请求标识时在启动前报错", async () => {
+    const { enhance } = getHandlers();
+    await expect(enhance(event(1), request, "")).rejects.toThrow("标识无效");
+    await expect(enhance(event(1), request, "x".repeat(129))).rejects.toThrow("标识无效");
+    expect(mocks.enhanceLyrics).not.toHaveBeenCalled();
   });
 
   it("预览类别由主进程按通道与当前播放版本核定", async () => {

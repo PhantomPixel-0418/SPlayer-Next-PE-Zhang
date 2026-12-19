@@ -29,8 +29,9 @@ type Task = "translation" | "pronunciation" | "ruby";
 interface InflightEnhancement {
   promise: Promise<EnhancementPatch[]>;
   controller: AbortController;
-  waiters: Set<symbol>;
-  /** 是否由识曲预览发起 */
+  /** 当前等待者及其请求类别（true 为识曲预览） */
+  waiters: Map<symbol, boolean>;
+  /** 是否按识曲预览占用配额，随等待者类别实时更新 */
   preview: boolean;
 }
 
@@ -169,6 +170,21 @@ export const createLyricEnhancementService = (options: {
   const playerQueue: SlotWaiter[] = [];
   const previewQueue: SlotWaiter[] = [];
   let cacheGeneration = 0;
+
+  /**
+   * 按当前等待者重新归类共享任务，有播放器等待者时始终占用播放器类别
+   * @param entry - 共享任务状态
+   */
+  const refreshEntryCategory = (entry: InflightEnhancement): void => {
+    let hasPlayerWaiter = false;
+    for (const waiterPreview of entry.waiters.values()) {
+      if (!waiterPreview) {
+        hasPlayerWaiter = true;
+        break;
+      }
+    }
+    entry.preview = !hasPlayerWaiter;
+  };
 
   /** 唤醒等待槽位的调用方，播放器请求优先于预览重新竞争空闲槽位 */
   const wakeSlotWaiters = (): void => {
@@ -405,28 +421,33 @@ Requirements:
   };
 
   /**
-   * 等待共享增强任务，取消时移除等待者并在无人等待时中止模型请求
+   * 等待共享增强任务，取消时移除等待者，按剩余等待者动态归类并在无人等待时中止模型请求
    * @param key - 共享任务键
    * @param entry - 共享任务状态
+   * @param preview - 当前等待者是否为识曲预览
    * @param signal - 调用者取消信号
    * @returns 校验后的补丁
    */
   const awaitSharedPatch = (
     key: string,
     entry: InflightEnhancement,
+    preview: boolean,
     signal?: AbortSignal,
   ): Promise<EnhancementPatch[]> => {
     const waiter = Symbol();
-    entry.waiters.add(waiter);
+    entry.waiters.set(waiter, preview);
+    refreshEntryCategory(entry);
     if (!signal) {
       return entry.promise.finally(() => {
         entry.waiters.delete(waiter);
+        if (entry.waiters.size > 0) refreshEntryCategory(entry);
       });
     }
     return new Promise((resolve, reject) => {
       const cleanup = (): void => {
         signal.removeEventListener("abort", onAbort);
         entry.waiters.delete(waiter);
+        if (entry.waiters.size > 0) refreshEntryCategory(entry);
       };
       const onAbort = (): void => {
         cleanup();
@@ -541,7 +562,7 @@ Requirements:
       if (cached) return cached;
       inflightKey = `${generation}:${key}`;
       const existing = inflight.get(inflightKey);
-      if (existing) return awaitSharedPatch(inflightKey, existing, signal);
+      if (existing) return awaitSharedPatch(inflightKey, existing, preview, signal);
       const totalFull = inflight.size >= MAX_INFLIGHT_REQUESTS;
       let previewFull = false;
       if (preview) {
@@ -558,7 +579,7 @@ Requirements:
     }
     const created: InflightEnhancement = {
       controller: new AbortController(),
-      waiters: new Set(),
+      waiters: new Map(),
       preview,
       promise: Promise.resolve([]),
     };
@@ -588,7 +609,7 @@ Requirements:
       }
     })();
     inflight.set(inflightKey, created);
-    return awaitSharedPatch(inflightKey, created, signal);
+    return awaitSharedPatch(inflightKey, created, preview, signal);
   };
 
   /**

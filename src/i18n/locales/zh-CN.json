@@ -1242,6 +1242,10 @@
       "label": "LLM 补充注音",
       "description": "仅补充日语汉字缺失的假名注音；启用后会将歌词发送到所配置的 API，可能产生费用，结果会缓存并标记为自动生成"
     },
+    "previewEnhancement": {
+      "label": "识曲预览歌词增强",
+      "description": "识曲结果展示未播放的候选时，仅在打开此开关后才会将候选歌词发送到所配置的 API 并使用预览配额；关闭时不会发起增强请求"
+    },
     "lyricEnhancement": {
       "modelTitle": "歌词增强模型",
       "noModel": "尚未选择模型",

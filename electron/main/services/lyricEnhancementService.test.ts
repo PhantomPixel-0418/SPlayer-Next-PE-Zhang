@@ -1039,3 +1039,55 @@ test("取消等待模型配置时立即返回原歌词并忽略迟到的配置�
   rejectModel(new Error("迟到的模型配置读取失败"));
   await new Promise((resolve) => setImmediate(resolve));
 });
+
+test("预览加入播放器共享任务后，播放器取消时任务转为预览类别", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 等待指定数量的模型请求进入在途状态 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  const shared = { ...input(), versionKey: "shared-task" };
+  const playerController = new AbortController();
+  const player = service.enhanceLyrics(shared, playerController.signal);
+  await waitForRequests(1);
+  const preview = service.enhanceLyrics({ ...shared }, undefined, { preview: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 1);
+  playerController.abort();
+  const playerResult = await player;
+  assert.equal(playerResult.lines[0].translatedLyric, "");
+  const previews = Array.from({ length: 4 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `preview-${index}` }, undefined, {
+      preview: true,
+    }),
+  );
+  await waitForRequests(4);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(pending.length, 4);
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  await waitForRequests(5);
+  for (let index = 1; index < pending.length; index++) {
+    pending[index]!(openai([{ id: 0, translation: "hello" }]));
+  }
+  const results = await Promise.all([preview, ...previews]);
+  for (const result of results) {
+    assert.equal(result.lines[0].translatedLyric, "hello");
+  }
+});

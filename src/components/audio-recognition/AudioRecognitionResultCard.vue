@@ -244,19 +244,21 @@ const processLyric = async (resolved: ResolvedLyric): Promise<void> => {
     const { locale, lyric: lyricSettings } = settings;
     const cjkMode = lyricSettings.cjkTransform;
     const needsCjkTransform = cjkMode !== "none";
-    const enhancementRequest = buildLyricEnhancementRequest(
-      baseLines,
-      source,
-      props.result.track,
-      locale,
-      lyricSettings.llmTranslation,
-      lyricSettings.pronunciationOptimization,
-      lyricSettings.pronunciationGranularity,
-      lyricSettings.llmRuby,
-    );
+    const enhancementRequest = lyricSettings.previewEnhancement
+      ? buildLyricEnhancementRequest(
+          baseLines,
+          source,
+          props.result.track,
+          locale,
+          lyricSettings.llmTranslation,
+          lyricSettings.pronunciationOptimization,
+          lyricSettings.pronunciationGranularity,
+          lyricSettings.llmRuby,
+        )
+      : null;
     let enhancement: Promise<{ lines: LyricLine[]; warnings: string[] } | null> | null = null;
     if (enhancementRequest) {
-      // 识曲候选预览沿用用户已开启的歌词增强设置；走独立预览接口使用配额，重载或离开页面时取消
+      // 候选预览需单独授权后才提交歌词增强；走独立预览接口使用配额，重载或离开页面时取消
       const requestId = crypto.randomUUID();
       pendingEnhancementId = requestId;
       enhancement = window.api.lyricEnhancement
@@ -329,6 +331,7 @@ watch(
     () => settings.lyric.pronunciationOptimization,
     () => settings.lyric.pronunciationGranularity,
     () => settings.lyric.llmRuby,
+    () => settings.lyric.previewEnhancement,
   ],
   () => {
     const target = pendingLyric ?? activeLyric.value;

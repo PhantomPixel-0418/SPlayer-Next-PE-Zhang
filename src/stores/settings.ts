@@ -197,6 +197,7 @@ export const useSettingsStore = defineStore(
       pronunciationOptimization: false,
       pronunciationGranularity: "word",
       llmRuby: false,
+      previewEnhancement: false,
       lyricSourcePreference: "auto",
       lyricSourceOrder: [...DEFAULT_LYRIC_SOURCE_ORDER],
       lyricFormatOrder: [...DEFAULT_LYRIC_FORMAT_ORDER],
@@ -495,6 +496,7 @@ export const useSettingsStore = defineStore(
           lyric.pronunciationGranularity = "word";
         }
         if (typeof lyric.llmRuby !== "boolean") lyric.llmRuby = false;
+        if (typeof lyric.previewEnhancement !== "boolean") lyric.previewEnhancement = false;
         // 旧版发音优化为 off/llm/dictionary 三态，转为开关并保留已开启的选择
         const legacyPronunciation = lyric.pronunciationOptimization as unknown;
         if (typeof legacyPronunciation !== "boolean") {

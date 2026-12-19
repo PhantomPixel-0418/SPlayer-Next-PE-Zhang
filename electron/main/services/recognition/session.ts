@@ -201,8 +201,7 @@ interface ProgressiveSession {
   draining: boolean;
   /** 已成功完成的尝试数 */
   successfulAttempts: number;
-  /** 因静音跳过的尝试数 */
-  /** 最近一次网络错误 */
+  /** 最近一次未完成的尝试是否因网络失败 */
   lastError: "network" | null;
   /** 采集是否已结束 */
   ended: boolean;
@@ -378,20 +377,20 @@ const drainAttempts = async (state: ProgressiveSession): Promise<void> => {
 };
 
 /**
- * 采集结束后收敛结果：有过成功尝试但无候选即为空结果，否则按最后的失败原因报错
+ * 采集结束后收敛结果：最后一次尝试网络失败时报告网络错误，网络失败后又有成功尝试则按空结果处理
  * @param state - 渐进式识别状态
  */
 const finalizeProgressive = (state: ProgressiveSession): void => {
   if (state.finished) return;
   state.finished = true;
+  if (state.lastError === "network") {
+    emitError(state.runId, "network", "音频匹配服务不可用");
+    return;
+  }
   if (state.successfulAttempts > 0) {
     recognitionLog.info("识别完成，没有匹配到歌曲");
     emit(state.runId, { phase: "done", candidates: [] });
     finishSession();
-    return;
-  }
-  if (state.lastError === "network") {
-    emitError(state.runId, "network", "音频匹配服务不可用");
     return;
   }
   emitError(state.runId, "silent-input", "没有采集到有效声音，请检查音频输出");

@@ -132,6 +132,8 @@ export interface LyricSettings {
   pronunciationGranularity: PronunciationGranularity;
   /** 是否使用 AI 补充缺失的注音（日语假名） */
   llmRuby: boolean;
+  /** 识曲候选预览是否允许提交 AI 歌词增强 */
+  previewEnhancement: boolean;
   /** 歌词来源偏好 */
   lyricSourcePreference: LyricSourcePreference;
   /** 音源顺序 */

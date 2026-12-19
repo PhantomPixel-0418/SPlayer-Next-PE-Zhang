@@ -1242,6 +1242,10 @@
       "label": "LLM Ruby Fallback",
       "description": "Fill only missing kana ruby readings for Japanese kanji; lyrics are sent to the configured API and may incur charges. Results are cached and marked as AI-generated"
     },
+    "previewEnhancement": {
+      "label": "Recognition Preview Enhancement",
+      "description": "Only when enabled will unplayed recognition candidates send their lyrics to the configured API using the preview quota; when off, no enhancement requests are made"
+    },
     "lyricEnhancement": {
       "modelTitle": "Lyric Enhancement Model",
       "noModel": "No model selected",

@@ -329,10 +329,39 @@ it("PCM 提交路径原样保留超长合法 runId", async () => {
   );
 });
 
-it("已有成功空结果后出现网络失败时仍返回空结果", async () => {
+it("较短片段成功但后续片段网络失败时终态报告网络错误", async () => {
   mocks.matchAudio
     .mockResolvedValueOnce({ ok: true, songs: [] })
     .mockResolvedValueOnce({ ok: false, code: "network" });
+  await startRecognition(system);
+  const onEvent = mocks.start.mock.calls[0]![1];
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
+  await flushMicrotasks();
+  expect(mocks.matchAudio).toHaveBeenCalledTimes(2);
+
+  onEvent({ eventType: "done" });
+  await flushMicrotasks();
+  const errorCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "error",
+  );
+  expect(errorCalls).toHaveLength(1);
+  expect(errorCalls[0]![1]).toMatchObject({
+    runId: system.runId,
+    phase: "error",
+    error: expect.objectContaining({ code: "network" }),
+  });
+  const doneCalls = mocks.broadcast.mock.calls.filter(
+    ([, event]) => (event as RecognitionEvent).phase === "done",
+  );
+  expect(doneCalls).toHaveLength(0);
+});
+
+it("网络失败后成功返回空结果时按正常无命中处理", async () => {
+  mocks.matchAudio
+    .mockResolvedValueOnce({ ok: false, code: "network" })
+    .mockResolvedValueOnce({ ok: true, songs: [] });
   await startRecognition(system);
   const onEvent = mocks.start.mock.calls[0]![1];
   onEvent({ eventType: "chunk", data: pcmChunk(24_000) });
