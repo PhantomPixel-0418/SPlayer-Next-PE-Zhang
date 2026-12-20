@@ -34,4 +34,22 @@ describe("苹果风格进度条唱段刻度", () => {
     await wrapper.trigger("pointerleave");
     expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(false);
   });
+
+  it("刻度更新后使用最新详情，移除后收起提示", async () => {
+    const wrapper = mount(AppleSlider, {
+      props: { modelValue: 0, max: 100, markers },
+    });
+
+    await wrapper.trigger("pointerenter");
+    await wrapper.get(".apple-slider-marker").trigger("pointerenter");
+
+    await wrapper.setProps({
+      markers: [{ value: 25, label: "Verse 1", description: "Kei" }],
+    });
+    expect(wrapper.get(".apple-slider-marker-tip").text()).toContain("Kei");
+    expect(wrapper.get(".apple-slider-marker-tip").text()).not.toContain("A");
+
+    await wrapper.setProps({ markers: [] });
+    expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(false);
+  });
 });

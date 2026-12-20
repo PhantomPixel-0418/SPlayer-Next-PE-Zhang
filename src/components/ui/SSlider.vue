@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computeHorizontalShift, computeMarkerCenter } from "./floating";
 import type { SliderMarker } from "./sliderMarker";
 
 export interface SSliderProps {
@@ -79,30 +80,6 @@ const slots = defineSlots<{
   popover?(props: { value: number }): unknown;
 }>();
 
-interface PopoverShiftOptions {
-  anchorX: number;
-  contentWidth: number;
-  viewportWidth: number;
-  padding: number;
-}
-
-/** 计算水平 popover 为留在视口内需要偏移的距离 */
-const computePopoverShift = ({
-  anchorX,
-  contentWidth,
-  viewportWidth,
-  padding,
-}: PopoverShiftOptions): number => {
-  const left = anchorX - contentWidth / 2;
-  const right = anchorX + contentWidth / 2;
-  const minLeft = padding;
-  const maxRight = viewportWidth - padding;
-
-  if (left < minLeft) return minLeft - left;
-  if (right > maxRight) return maxRight - right;
-  return 0;
-};
-
 /** 轨道 DOM 引用 */
 const trackRef = ref<HTMLElement>();
 /** 滑块根节点 DOM 引用 */
@@ -117,8 +94,32 @@ const isHovering = ref(false);
 const isThumbHovering = ref(false);
 /** 拖拽过程中的临时值（松手前不同步给父组件） */
 const dragValue = ref(props.modelValue);
-/** 当前悬停的吸附点 */
-const hoveredMarker = ref<SliderMarker | null>(null);
+/** 生成吸附点身份键，标记数组更新但位置不变时保留悬停 */
+const markerKey = (marker: SliderMarker, index: number): string =>
+  `${index}:${marker.value}:${marker.label}`;
+/** 当前悬停吸附点的身份键 */
+const hoveredMarkerKey = ref<string | null>(null);
+/** 当前悬停的吸附点，始终从最新 markers 派生 */
+const hoveredMarker = computed(() => {
+  if (hoveredMarkerKey.value === null) return null;
+  return (
+    props.markers?.find((marker, index) => markerKey(marker, index) === hoveredMarkerKey.value) ??
+    null
+  );
+});
+/** 记录吸附点悬停 */
+const setHoveredMarker = (marker: SliderMarker, index: number): void => {
+  hoveredMarkerKey.value = markerKey(marker, index);
+};
+/** 清除吸附点悬停 */
+const clearHoveredMarker = (): void => {
+  hoveredMarkerKey.value = null;
+};
+/** 吸附点提示内容 DOM 引用 */
+const markerTipRef = ref<HTMLElement>();
+/** 吸附点提示为避免贴边溢出的水平修正量 */
+const markerTipShift = ref(0);
+let markerTipFrame = 0;
 /** popover 为避免贴边溢出的水平修正量 */
 const popoverShift = ref(0);
 let popoverFrame = 0;
@@ -190,6 +191,29 @@ const markerPercent = (value: number): number => {
   return Math.max(0, Math.min(100, ((value - props.min) / range) * 100));
 };
 
+/** 刻度宽度，需与样式保持一致 */
+const MARKER_TICK_WIDTH = 2;
+/** 吸附点所在轨道宽度 */
+const markerTrackWidth = ref(0);
+let markerResizeObserver: ResizeObserver | null = null;
+
+/** 同步吸附点轨道宽度 */
+const syncMarkerTrackWidth = (): void => {
+  markerTrackWidth.value = trackRef.value?.clientWidth ?? 0;
+};
+
+/** 吸附点容器中心位置，刻度左缘对齐设备像素以保持宽度一致 */
+const markerLeft = (value: number): string => {
+  const width = markerTrackWidth.value;
+  if (width <= 0) return `clamp(1px, ${markerPercent(value)}%, calc(100% - 1px))`;
+  return `${computeMarkerCenter({
+    percent: markerPercent(value),
+    trackWidth: width,
+    tickWidth: MARKER_TICK_WIDTH,
+    dpr: window.devicePixelRatio || 1,
+  })}px`;
+};
+
 /** 吸附点 hover 提示是否可见 */
 const markerTipVisible = computed(
   () => !props.vertical && hoveredMarker.value !== null && !isDragging.value,
@@ -223,7 +247,7 @@ const updatePopoverShift = (): void => {
     if (!slider || !content) return;
 
     const rect = slider.getBoundingClientRect();
-    popoverShift.value = computePopoverShift({
+    popoverShift.value = computeHorizontalShift({
       anchorX: rect.left + popoverAnchorOffset(rect.width),
       contentWidth: content.offsetWidth,
       viewportWidth: window.innerWidth,
@@ -234,8 +258,44 @@ const updatePopoverShift = (): void => {
 
 watch([popoverVisible, displayValue], updatePopoverShift, { flush: "post" });
 
+/** 更新吸附点提示的边缘避让偏移 */
+const updateMarkerTipShift = (): void => {
+  if (!markerTipVisible.value || !hoveredMarker.value) {
+    markerTipShift.value = 0;
+    return;
+  }
+
+  if (markerTipFrame) cancelAnimationFrame(markerTipFrame);
+  markerTipFrame = requestAnimationFrame(() => {
+    markerTipFrame = 0;
+    const slider = sliderRef.value;
+    const content = markerTipRef.value;
+    if (!slider || !content || !hoveredMarker.value) return;
+
+    const rect = slider.getBoundingClientRect();
+    markerTipShift.value = computeHorizontalShift({
+      anchorX: rect.left + (rect.width * markerPercent(hoveredMarker.value.value)) / 100,
+      contentWidth: content.offsetWidth,
+      viewportWidth: window.innerWidth,
+      padding: 8,
+    });
+  });
+};
+
+watch([markerTipVisible, hoveredMarker], updateMarkerTipShift, { flush: "post" });
+
+onMounted(() => {
+  syncMarkerTrackWidth();
+  const track = trackRef.value;
+  if (!track || typeof ResizeObserver === "undefined") return;
+  markerResizeObserver = new ResizeObserver(syncMarkerTrackWidth);
+  markerResizeObserver.observe(track);
+});
+
 onBeforeUnmount(() => {
+  markerResizeObserver?.disconnect();
   if (popoverFrame) cancelAnimationFrame(popoverFrame);
+  if (markerTipFrame) cancelAnimationFrame(markerTipFrame);
 });
 
 /** step 的小数位数 */
@@ -353,9 +413,9 @@ const onPointerUp = (): void => {
           v-for="(marker, index) in markers"
           :key="`${marker.value}-${marker.label}-${index}`"
           class="s-slider-marker"
-          :style="{ left: `clamp(1px, ${markerPercent(marker.value)}%, calc(100% - 1px))` }"
-          @pointerenter="hoveredMarker = marker"
-          @pointerleave="hoveredMarker = null"
+          :style="{ left: markerLeft(marker.value) }"
+          @pointerenter="setHoveredMarker(marker, index)"
+          @pointerleave="clearHoveredMarker()"
         >
           <span class="s-slider-marker-tick" />
         </span>
@@ -443,13 +503,15 @@ const onPointerUp = (): void => {
       v-if="markerTipVisible && hoveredMarker"
       class="s-slider-marker-tip absolute bottom-full z-30 pointer-events-none"
       :style="{
-        left: `clamp(56px, ${markerPercent(hoveredMarker.value)}%, calc(100% - 56px))`,
-        translate: '-50% 0',
+        left: `clamp(0%, ${markerPercent(hoveredMarker.value)}%, 100%)`,
+        translate: `calc(-50% + ${markerTipShift}px) 0`,
         marginBottom: '8px',
       }"
     >
       <div
-        class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium shadow-lg whitespace-nowrap border border-solid bg-surface-bright text-on-surface border-outline-variant/30"
+        ref="markerTipRef"
+        class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium shadow-lg whitespace-normal break-words border border-solid bg-surface-bright text-on-surface border-outline-variant/30"
+        :style="{ maxWidth: 'min(360px, calc(100vw - 16px))' }"
       >
         <span>{{ hoveredMarker.label }}</span>
         <span v-if="hoveredMarker.description" class="text-on-surface-variant">
@@ -574,7 +636,7 @@ const onPointerUp = (): void => {
 }
 
 .s-slider-marker-tick {
-  width: 1.5px;
+  width: 2px;
   height: 7px;
   border-radius: 9999px;
   background: rgb(var(--s-on-surface) / 0.38);
@@ -589,16 +651,11 @@ const onPointerUp = (): void => {
 }
 
 .s-slider-marker:hover .s-slider-marker-tick {
-  height: 12px;
   background: rgb(var(--s-on-surface) / 0.72);
 
   .s-slider--cover & {
     background: rgb(255 255 255 / 0.95);
   }
-}
-
-.s-slider-marker-tip {
-  white-space: nowrap;
 }
 
 @keyframes s-slider-breathe {

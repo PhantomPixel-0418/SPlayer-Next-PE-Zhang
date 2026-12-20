@@ -82,4 +82,23 @@ describe("滑块吸附点与水平拖拽", () => {
     await marker.trigger("pointerleave");
     expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(false);
   });
+
+  it("吸附点更新后使用最新详情，移除后收起提示", async () => {
+    const wrapper = mount(SSlider, {
+      props: {
+        modelValue: 0,
+        markers: [{ value: 25, label: "Verse 1", description: "A" }],
+      },
+    });
+    await wrapper.get(".s-slider-marker").trigger("pointerenter");
+
+    await wrapper.setProps({
+      markers: [{ value: 25, label: "Verse 1", description: "Kei" }],
+    });
+    expect(wrapper.get(".s-slider-marker-tip").text()).toContain("Kei");
+    expect(wrapper.get(".s-slider-marker-tip").text()).not.toContain("A");
+
+    await wrapper.setProps({ markers: [] });
+    expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(false);
+  });
 });

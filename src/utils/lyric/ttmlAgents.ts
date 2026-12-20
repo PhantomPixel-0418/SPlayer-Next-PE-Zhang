@@ -1,3 +1,6 @@
+/** 创建无原型名称表，避免 `__proto__` 等 id 与 Object 原型成员冲突 */
+const createNameMap = (): Record<string, string> => Object.create(null) as Record<string, string>;
+
 /**
  * 从 TTML 中提取演唱者名称
  *
@@ -7,12 +10,12 @@
  * @returns 以 agent id 为键的名称表
  */
 export const extractTTMLAgentNames = (content: string): Record<string, string> => {
-  if (typeof DOMParser === "undefined" || !content.includes("agent")) return {};
+  if (typeof DOMParser === "undefined" || !content.includes("agent")) return createNameMap();
 
   const doc = new DOMParser().parseFromString(content, "application/xml");
-  if (doc.querySelector("parsererror")) return {};
+  if (doc.querySelector("parsererror")) return createNameMap();
 
-  const names: Record<string, string> = {};
+  const names = createNameMap();
   const agents = Array.from(doc.getElementsByTagName("*")).filter(
     (node) => node.localName === "agent" || node.tagName.endsWith(":agent"),
   );
