@@ -332,6 +332,7 @@ onPlayerReset(() => {
   loadSeq++;
   eventPlayer = undefined;
   activeRefreshAt = undefined;
+  nowPlaying.setAuthoritativeTrack(null);
   void streamingPlayback.stopStreamingPlayback();
 });
 
@@ -392,6 +393,7 @@ const completeTrackLoad = (
     durationMs,
   });
   mediaService.setPlayState({ status: autoPlay ? "Playing" : "Paused" });
+  nowPlaying.setAuthoritativeTrack(authoritative);
   getMainWindow()?.setTitle(header);
   setTraySongName(header);
   setTrayPlayState(autoPlay ? "playing" : "paused");
@@ -799,6 +801,7 @@ export const registerPlayerIpc = (): void => {
       activeCueRange = null;
       activeRefreshAt = undefined;
       setCurrentTransitionRange();
+      nowPlaying.setAuthoritativeTrack(null);
       getPlayer().stop();
       return { success: true };
     } catch (error) {

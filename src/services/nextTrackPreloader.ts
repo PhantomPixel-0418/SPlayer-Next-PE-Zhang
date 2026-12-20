@@ -39,6 +39,7 @@ let currentContextKey: string | null = null;
 let pendingCover: HTMLImageElement | null = null;
 let transitionPreparedId: string | null = null;
 let stopContextWatch: (() => void) | null = null;
+let stopLyricEnhancementWatch: (() => void) | null = null;
 let stopAutoMixComponents: (() => void) | null = null;
 
 /**
@@ -417,12 +418,29 @@ export const installNextTrackPreloadWatchers = (): void => {
     },
     { flush: "post" },
   );
+  // 歌词增强设置或语言变化会改变增强请求内容，先取消已提交的预热再按新上下文调度
+  stopLyricEnhancementWatch = watch(
+    () => [
+      settings.locale,
+      settings.lyric.llmTranslation,
+      settings.lyric.pronunciationOptimization,
+      settings.lyric.pronunciationGranularity,
+      settings.lyric.llmRuby,
+    ],
+    () => {
+      invalidatePreloadedLyric();
+      scheduleNextTrackPreload();
+    },
+    { flush: "post" },
+  );
 };
 
 /** 清理预载上下文监听 */
 export const disposeNextTrackPreload = (): void => {
   stopContextWatch?.();
   stopContextWatch = null;
+  stopLyricEnhancementWatch?.();
+  stopLyricEnhancementWatch = null;
   stopAutoMixComponents?.();
   stopAutoMixComponents = null;
   invalidateNextTrackPreload();

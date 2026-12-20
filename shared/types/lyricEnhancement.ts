@@ -47,6 +47,11 @@ export interface LyricEnhancementApi {
     request: LyricEnhancementRequest,
     requestId?: string,
   ) => Promise<LyricEnhancementResult>;
+  /** 下一首歌词预热增强，使用独立预热配额并支持按 requestId 取消 */
+  preheat: (
+    request: LyricEnhancementRequest,
+    requestId?: string,
+  ) => Promise<LyricEnhancementResult>;
   cancel: (requestId: string) => void;
   clearCache: () => Promise<void>;
 }

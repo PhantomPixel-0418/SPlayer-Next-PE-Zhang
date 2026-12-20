@@ -7,6 +7,8 @@ import type { LyricInput } from "lyric-kit";
 const mockResolveLyricForPreload = vi.fn();
 const mockParseLyricForDisplay = vi.fn();
 const mockEnhance = vi.fn();
+const mockPreheat = vi.fn();
+const mockCancel = vi.fn();
 const settings = {
   locale: "zh-CN",
   lyric: {
@@ -77,6 +79,7 @@ describe("consumePreloadedLyric", () => {
     settings.lyric.pronunciationGranularity = "word";
     settings.lyric.llmRuby = false;
     mockEnhance.mockResolvedValue({ lines: [parsedLine], warnings: [] });
+    mockPreheat.mockResolvedValue({ lines: [parsedLine], warnings: [] });
     mockParseLyricForDisplay.mockReturnValue({
       lines: [parsedLine],
       authors: [],
@@ -84,7 +87,9 @@ describe("consumePreloadedLyric", () => {
     });
     Object.defineProperty(window, "api", {
       configurable: true,
-      value: { lyricEnhancement: { enhance: mockEnhance } },
+      value: {
+        lyricEnhancement: { enhance: mockEnhance, preheat: mockPreheat, cancel: mockCancel },
+      },
     });
     invalidatePreloadedLyric();
   });
@@ -116,6 +121,7 @@ describe("预载歌词增强预热", () => {
     settings.lyric.pronunciationGranularity = "word";
     settings.lyric.llmRuby = false;
     mockEnhance.mockResolvedValue({ lines: [parsedLine], warnings: [] });
+    mockPreheat.mockResolvedValue({ lines: [parsedLine], warnings: [] });
     mockParseLyricForDisplay.mockReturnValue({
       lines: [parsedLine],
       authors: [],
@@ -123,7 +129,9 @@ describe("预载歌词增强预热", () => {
     });
     Object.defineProperty(window, "api", {
       configurable: true,
-      value: { lyricEnhancement: { enhance: mockEnhance } },
+      value: {
+        lyricEnhancement: { enhance: mockEnhance, preheat: mockPreheat, cancel: mockCancel },
+      },
     });
     invalidatePreloadedLyric();
   });
@@ -141,23 +149,38 @@ describe("预载歌词增强预热", () => {
       input: lyric.input,
       track,
     });
-    expect(mockEnhance).toHaveBeenCalledWith({
-      versionKey: JSON.stringify([
-        track.source,
-        track.serverId,
-        track.serverRevision,
-        track.id,
-        lyric.source.source,
-        lyric.source.platform,
-        lyric.source.format,
-      ]),
-      locale: "zh-CN",
-      lines: [parsedLine],
-      translate: true,
-      pronunciation: true,
-      pronunciationGranularity: "word",
-      ruby: true,
-    });
+    expect(mockPreheat).toHaveBeenCalledWith(
+      {
+        versionKey: JSON.stringify([
+          track.source,
+          track.serverId,
+          track.serverRevision,
+          track.id,
+          lyric.source.source,
+          lyric.source.platform,
+          lyric.source.format,
+        ]),
+        locale: "zh-CN",
+        lines: [parsedLine],
+        translate: true,
+        pronunciation: true,
+        pronunciationGranularity: "word",
+        ruby: true,
+      },
+      expect.any(String),
+    );
+  });
+
+  it("取消预载会通知主进程取消已发出的预热请求", async () => {
+    settings.lyric.llmTranslation = true;
+    mockResolveLyricForPreload.mockResolvedValue(lyric);
+    preloadLyricForTrack(track);
+    await flush();
+
+    const requestId = mockPreheat.mock.calls[0]?.[1] as string;
+    expect(requestId).toBeTruthy();
+    invalidatePreloadedLyric();
+    expect(mockCancel).toHaveBeenCalledWith(requestId);
   });
 
   it("增强开关全关、歌词为空、预载取消、已有音译和注音时不发起预热", async () => {
@@ -206,5 +229,6 @@ describe("预载歌词增强预热", () => {
     await flush();
 
     expect(mockEnhance).not.toHaveBeenCalled();
+    expect(mockPreheat).not.toHaveBeenCalled();
   });
 });

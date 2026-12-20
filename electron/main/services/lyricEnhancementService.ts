@@ -24,16 +24,23 @@ type Model = {
   apiKey: string;
 };
 type Task = "translation" | "pronunciation" | "ruby";
+/** 歌词增强请求类别：播放器歌词、识曲候选预览与下一首歌词预热 */
+export type LyricEnhancementCategory = "player" | "preview" | "preheat";
 
 /** 正在进行的单项增强任务，支持多个调用者共享并在全部取消时中止模型请求 */
 interface InflightEnhancement {
   promise: Promise<EnhancementPatch[]>;
   controller: AbortController;
-  /** 当前等待者及其请求类别（true 为识曲预览） */
-  waiters: Map<symbol, boolean>;
-  /** 是否按识曲预览占用配额，随等待者类别实时更新 */
-  preview: boolean;
+  /** 当前等待者及其请求类别 */
+  waiters: Map<symbol, LyricEnhancementCategory>;
+  /** 当前占用的配额类别，随等待者类别实时更新 */
+  category: LyricEnhancementCategory;
+  /** 共享任务因降级后超出配额需要重新排队 */
+  requeued: boolean;
 }
+
+/** 共享任务降级后超出目标类别配额时用于触发重新排队的内部信号 */
+const REQUEUE_SHARED = new Error("requeue shared enhancement");
 
 /** 等待模型并发槽位的调用方 */
 interface SlotWaiter {
@@ -50,8 +57,12 @@ const REQUEST_TIMEOUT_MS = 180_000;
 const MAX_INFLIGHT_REQUESTS = 8;
 /** 识曲预览并发上限，为播放器保留至少一半模型任务槽位 */
 const MAX_PREVIEW_INFLIGHT = 4;
+/** 下一首歌词预热并发上限，独立于识曲预览占用空闲容量 */
+const MAX_PREHEAT_INFLIGHT = 4;
 /** 识曲预览等待队列上限，避免预览请求无限堆积 */
 const MAX_PREVIEW_QUEUE = 8;
+/** 下一首歌词预热等待队列上限 */
+const MAX_PREHEAT_QUEUE = 8;
 /** 播放器等待队列上限，避免连续切歌遗留任务无限堆积 */
 const MAX_PLAYER_QUEUE = 16;
 /** 等待模型并发槽位的最长时间，超时后放弃本次增强 */
@@ -169,7 +180,25 @@ export const createLyricEnhancementService = (options: {
   const inflight = new Map<string, InflightEnhancement>();
   const playerQueue: SlotWaiter[] = [];
   const previewQueue: SlotWaiter[] = [];
+  const preheatQueue: SlotWaiter[] = [];
   let cacheGeneration = 0;
+
+  /** 计算指定类别当前占用的共享任务数量 */
+  const categoryCount = (category: LyricEnhancementCategory): number => {
+    let count = 0;
+    for (const entry of inflight.values()) {
+      if (entry.category === category) count++;
+    }
+    return count;
+  };
+
+  /** 获取指定类别允许的并发上限 */
+  const categoryLimit = (category: LyricEnhancementCategory): number =>
+    category === "preview"
+      ? MAX_PREVIEW_INFLIGHT
+      : category === "preheat"
+        ? MAX_PREHEAT_INFLIGHT
+        : Infinity;
 
   /**
    * 按当前等待者重新归类共享任务，有播放器等待者时始终占用播放器类别
@@ -177,38 +206,71 @@ export const createLyricEnhancementService = (options: {
    */
   const refreshEntryCategory = (entry: InflightEnhancement): void => {
     let hasPlayerWaiter = false;
-    for (const waiterPreview of entry.waiters.values()) {
-      if (!waiterPreview) {
+    let hasPreheatWaiter = false;
+    for (const waiterCategory of entry.waiters.values()) {
+      if (waiterCategory === "player") {
         hasPlayerWaiter = true;
         break;
       }
+      if (waiterCategory === "preheat") hasPreheatWaiter = true;
     }
-    entry.preview = !hasPlayerWaiter;
+    const nextCategory: LyricEnhancementCategory = hasPlayerWaiter
+      ? "player"
+      : hasPreheatWaiter
+        ? "preheat"
+        : "preview";
+    if (nextCategory === entry.category) return;
+    entry.category = nextCategory;
+    // 共享任务转入受配额限制的类别时，超出目标类别上限需中止并按目标类别重新排队
+    if (nextCategory !== "player" && categoryCount(nextCategory) > categoryLimit(nextCategory)) {
+      entry.requeued = true;
+      entry.controller.abort();
+    }
+    // 类别变化会释放或占用配额，唤醒队首重新核定容量
+    wakeSlotWaiters();
   };
 
-  /** 唤醒等待槽位的调用方，播放器请求优先于预览重新竞争空闲槽位 */
+  /** 唤醒等待槽位的调用方，播放器请求优先于预览和预热重新竞争空闲槽位 */
   const wakeSlotWaiters = (): void => {
-    const waiters = [...playerQueue.splice(0), ...previewQueue.splice(0)];
+    const waiters = [
+      ...playerQueue.splice(0),
+      ...previewQueue.splice(0),
+      ...preheatQueue.splice(0),
+    ];
     for (const waiter of waiters) waiter.resolve();
   };
 
   /**
    * 等待模型并发槽位，队列满时拒绝，取消或超过总截止时间后移出等待队列
    * @param signal - 调用者取消信号
-   * @param preview - 是否由识曲预览发起
+   * @param category - 请求类别
    * @param deadline - 本次增强等待槽位的总截止时间戳
    * @returns 槽位空出后的 Promise
    */
   const waitForSlot = (
     signal: AbortSignal | undefined,
-    preview: boolean,
+    category: LyricEnhancementCategory,
     deadline: number,
   ): Promise<void> => {
     signal?.throwIfAborted();
-    const queue = preview ? previewQueue : playerQueue;
-    const limit = preview ? MAX_PREVIEW_QUEUE : MAX_PLAYER_QUEUE;
+    const queue =
+      category === "preview" ? previewQueue : category === "preheat" ? preheatQueue : playerQueue;
+    const limit =
+      category === "preview"
+        ? MAX_PREVIEW_QUEUE
+        : category === "preheat"
+          ? MAX_PREHEAT_QUEUE
+          : MAX_PLAYER_QUEUE;
     if (queue.length >= limit) {
-      return Promise.reject(new Error(preview ? "too many preview requests" : "too many requests"));
+      return Promise.reject(
+        new Error(
+          category === "preview"
+            ? "too many preview requests"
+            : category === "preheat"
+              ? "too many preheat requests"
+              : "too many requests",
+        ),
+      );
     }
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) return Promise.reject(new Error("歌词增强排队超时"));
@@ -431,30 +493,42 @@ Requirements:
    * 等待共享增强任务，取消时移除等待者，按剩余等待者动态归类并在无人等待时中止模型请求
    * @param key - 共享任务键
    * @param entry - 共享任务状态
-   * @param preview - 当前等待者是否为识曲预览
+   * @param category - 当前等待者的请求类别
    * @param signal - 调用者取消信号
    * @returns 校验后的补丁
    */
   const awaitSharedPatch = (
     key: string,
     entry: InflightEnhancement,
-    preview: boolean,
+    category: LyricEnhancementCategory,
     signal?: AbortSignal,
   ): Promise<EnhancementPatch[]> => {
     const waiter = Symbol();
-    entry.waiters.set(waiter, preview);
+    entry.waiters.set(waiter, category);
     refreshEntryCategory(entry);
+    /** 移除等待者并按剩余类别刷新任务配额 */
+    const settle = (): void => {
+      entry.waiters.delete(waiter);
+      if (entry.waiters.size > 0) refreshEntryCategory(entry);
+    };
+    /** 将因降级重新排队而中止的任务转换为重试信号 */
+    const normalizeError = (error: unknown): unknown => (entry.requeued ? REQUEUE_SHARED : error);
     if (!signal) {
-      return entry.promise.finally(() => {
-        entry.waiters.delete(waiter);
-        if (entry.waiters.size > 0) refreshEntryCategory(entry);
-      });
+      return entry.promise.then(
+        (patch) => {
+          settle();
+          return patch;
+        },
+        (error) => {
+          settle();
+          throw normalizeError(error);
+        },
+      );
     }
     return new Promise((resolve, reject) => {
       const cleanup = (): void => {
         signal.removeEventListener("abort", onAbort);
-        entry.waiters.delete(waiter);
-        if (entry.waiters.size > 0) refreshEntryCategory(entry);
+        settle();
       };
       const onAbort = (): void => {
         cleanup();
@@ -475,7 +549,7 @@ Requirements:
         },
         (error) => {
           cleanup();
-          reject(error);
+          reject(normalizeError(error));
         },
       );
       if (signal.aborted) onAbort();
@@ -489,7 +563,7 @@ Requirements:
    * @param ids - 待增强行标识
    * @param task - 增强类型
    * @param signal - 调用者取消信号
-   * @param preview - 是否由识曲预览发起
+   * @param category - 请求类别
    * @returns 校验后的补丁
    */
   const cachedPatch = async (
@@ -498,7 +572,7 @@ Requirements:
     ids: number[],
     task: Task,
     signal: AbortSignal | undefined,
-    preview: boolean,
+    category: LyricEnhancementCategory,
   ): Promise<EnhancementPatch[]> => {
     signal?.throwIfAborted();
     const generation = cacheGeneration;
@@ -571,25 +645,30 @@ Requirements:
       if (cached) return cached;
       inflightKey = `${generation}:${key}`;
       const existing = inflight.get(inflightKey);
-      if (existing) return awaitSharedPatch(inflightKey, existing, preview, signal);
-      const totalFull = inflight.size >= MAX_INFLIGHT_REQUESTS;
-      let previewFull = false;
-      if (preview) {
-        let previewInflight = 0;
-        for (const entry of inflight.values()) {
-          if (entry.preview) previewInflight++;
+      if (existing) {
+        try {
+          return await awaitSharedPatch(inflightKey, existing, category, signal);
+        } catch (error) {
+          if (error === REQUEUE_SHARED) {
+            waited = true;
+            continue;
+          }
+          throw error;
         }
-        previewFull = previewInflight >= MAX_PREVIEW_INFLIGHT;
       }
-      if (!totalFull && !previewFull) break;
-      // 槽位暂时被占用时播放器与预览都等待下一次释放，避免预览占用挤掉播放器增强
-      await waitForSlot(signal, preview, slotDeadline);
+      const totalFull = inflight.size >= MAX_INFLIGHT_REQUESTS;
+      const categoryFull =
+        category !== "player" && categoryCount(category) >= categoryLimit(category);
+      if (!totalFull && !categoryFull) break;
+      // 槽位暂时被占用时各类请求都等待下一次释放，避免预览占用挤掉播放器增强
+      await waitForSlot(signal, category, slotDeadline);
       waited = true;
     }
     const created: InflightEnhancement = {
       controller: new AbortController(),
       waiters: new Map(),
-      preview,
+      category,
+      requeued: false,
       promise: Promise.resolve([]),
     };
     created.promise = (async () => {
@@ -618,7 +697,7 @@ Requirements:
       }
     })();
     inflight.set(inflightKey, created);
-    return awaitSharedPatch(inflightKey, created, preview, signal);
+    return awaitSharedPatch(inflightKey, created, category, signal);
   };
 
   /**
@@ -631,9 +710,10 @@ Requirements:
   const enhanceLyrics = async (
     request: LyricEnhancementRequest,
     signal?: AbortSignal,
-    options: { preview?: boolean } = {},
+    options: { preview?: boolean; category?: LyricEnhancementCategory } = {},
   ): Promise<LyricEnhancementResult> => {
-    const preview = options.preview === true;
+    const category =
+      options.category ?? (options.preview === true ? "preview" : ("player" as const));
     if (!validRequest(request)) {
       log?.warn("歌词增强请求无效或内容过长", {
         versionKey: typeof request?.versionKey === "string" ? request.versionKey : undefined,
@@ -692,7 +772,7 @@ Requirements:
     if (pronunciationIds.length) jobs.push({ task: "pronunciation", ids: pronunciationIds });
     if (rubyIds.length) jobs.push({ task: "ruby", ids: rubyIds });
     const results = await Promise.allSettled(
-      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task, signal, preview)),
+      jobs.map(({ task, ids }) => cachedPatch(model!, request, ids, task, signal, category)),
     );
     if (signal?.aborted) return { lines: request.lines.slice(), warnings: [] };
     results.forEach((result, index) => {

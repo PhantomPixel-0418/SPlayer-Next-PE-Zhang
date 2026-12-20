@@ -3,7 +3,10 @@ import type { LyricEnhancementRequest } from "@shared/types/lyricEnhancement";
 import { defaultCacheDir } from "@main/utils/paths";
 import { mediaLog } from "@main/utils/logger";
 import { getActiveAiModel } from "@main/services/ai/model";
-import { createLyricEnhancementService } from "./lyricEnhancementService";
+import {
+  createLyricEnhancementService,
+  type LyricEnhancementCategory,
+} from "./lyricEnhancementService";
 
 const service = createLyricEnhancementService({
   cacheDir: path.join(defaultCacheDir, "lyric-enhancement"),
@@ -22,6 +25,7 @@ const service = createLyricEnhancementService({
 export const enhanceLyrics = (
   request: LyricEnhancementRequest,
   signal?: AbortSignal,
-  options?: { preview?: boolean },
+  options?: { preview?: boolean; category?: LyricEnhancementCategory },
 ) => service.enhanceLyrics(request, signal, options);
 export const clearLyricEnhancementCache = service.clearLyricEnhancementCache;
+export type { LyricEnhancementCategory } from "./lyricEnhancementService";

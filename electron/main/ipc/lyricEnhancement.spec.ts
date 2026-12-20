@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   enhanceLyrics: vi.fn(),
   clearCache: vi.fn(),
   snapshot: vi.fn(),
+  getAuthoritativeTrack: vi.fn(),
   getMainWindow: vi.fn(),
 }));
 
@@ -19,7 +20,10 @@ vi.mock("@main/services/lyricEnhancement", () => ({
   enhanceLyrics: mocks.enhanceLyrics,
   clearLyricEnhancementCache: mocks.clearCache,
 }));
-vi.mock("@main/services/nowPlaying", () => ({ snapshot: mocks.snapshot }));
+vi.mock("@main/services/nowPlaying", () => ({
+  snapshot: mocks.snapshot,
+  getAuthoritativeTrack: mocks.getAuthoritativeTrack,
+}));
 vi.mock("@main/window", () => ({ getMainWindow: mocks.getMainWindow }));
 
 import { registerLyricEnhancementIpc } from "./lyricEnhancement";
@@ -51,6 +55,7 @@ const result: LyricEnhancementResult = { lines: [], warnings: [] };
 const makeSender = (owner: number) => ({
   id: owner,
   once: vi.fn(),
+  on: vi.fn(),
   removeListener: vi.fn(),
   isDestroyed: vi.fn(() => false),
 });
@@ -72,10 +77,11 @@ const getHandlers = () => {
     ) => Promise<LyricEnhancementResult>;
   const enhance = findHandle("lyricEnhancement:enhance");
   const preview = findHandle("lyricEnhancement:preview");
+  const preheat = findHandle("lyricEnhancement:preheat");
   const cancel = mocks.on.mock.calls.find(
     ([channel]) => channel === "lyricEnhancement:cancel",
   )![1] as (ipcEvent: never, requestId: unknown) => void;
-  return { enhance, preview, cancel };
+  return { enhance, preview, preheat, cancel };
 };
 
 describe("歌词增强 IPC 请求所有权", () => {
@@ -89,6 +95,8 @@ describe("歌词增强 IPC 请求所有权", () => {
       source: currentSource,
       lyric: [currentLine],
     });
+    mocks.getAuthoritativeTrack.mockReset();
+    mocks.getAuthoritativeTrack.mockReturnValue(currentTrack);
     mainSender = makeSender(1);
     mocks.getMainWindow.mockReset();
     mocks.getMainWindow.mockReturnValue({ webContents: mainSender });
@@ -199,22 +207,22 @@ describe("歌词增强 IPC 请求所有权", () => {
       1,
       expect.objectContaining({ versionKey: request.versionKey }),
       expect.any(AbortSignal),
-      { preview: true },
+      { category: "preview" },
     );
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ versionKey: request.versionKey }),
       expect.any(AbortSignal),
-      { preview: true },
+      { category: "preview" },
     );
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
       3,
       expect.objectContaining({ versionKey: request.versionKey }),
       expect.any(AbortSignal),
-      { preview: true },
+      { category: "preview" },
     );
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(4, request, expect.any(AbortSignal), {
-      preview: false,
+      category: "player",
     });
   });
 
@@ -265,16 +273,16 @@ describe("歌词增强 IPC 请求所有权", () => {
       1,
       expect.objectContaining({ versionKey: request.versionKey }),
       expect.any(AbortSignal),
-      { preview: false },
+      { category: "player" },
     );
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(2, request, expect.any(AbortSignal), {
-      preview: true,
+      category: "preview",
     });
     expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(
       3,
       expect.objectContaining({ versionKey: "stale" }),
       expect.any(AbortSignal),
-      { preview: true },
+      { category: "preview" },
     );
   });
 
@@ -284,7 +292,68 @@ describe("歌词增强 IPC 请求所有权", () => {
     const { enhance } = getHandlers();
     await enhance(event(1), request, "no-playback-request");
     expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
-      preview: true,
+      category: "preview",
     });
+  });
+
+  it("播放器类别要求展示曲目与主进程实际加载曲目一致", async () => {
+    mocks.enhanceLyrics.mockResolvedValue(result);
+    mocks.getAuthoritativeTrack.mockReturnValue({
+      ...(currentTrack as Record<string, unknown>),
+      id: "other",
+    });
+    const { enhance } = getHandlers();
+    await enhance(event(1), request, "mismatched-loaded-track");
+    expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
+      category: "preview",
+    });
+  });
+
+  it("预热通道使用独立类别且要求请求标识，其他窗口降级为预览", async () => {
+    mocks.enhanceLyrics.mockResolvedValue(result);
+    const { preheat } = getHandlers();
+    await expect(preheat(event(1), request)).rejects.toThrow("标识无效");
+    await preheat(event(1), request, "preheat-1");
+    await preheat(event(2), request, "preheat-2");
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(1, request, expect.any(AbortSignal), {
+      category: "preheat",
+    });
+    expect(mocks.enhanceLyrics).toHaveBeenNthCalledWith(2, request, expect.any(AbortSignal), {
+      category: "preview",
+    });
+  });
+
+  it("发起方崩溃或重载导航时取消其名下请求", async () => {
+    const signals: AbortSignal[] = [];
+    mocks.enhanceLyrics.mockImplementation((_request, signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise(() => {});
+    });
+    const { enhance } = getHandlers();
+    void enhance(event(1), request, "crash-request");
+    const renderGone = mainSender.on.mock.calls.find(
+      (call: unknown[]) => call[0] === "render-process-gone",
+    )?.[1] as (() => void) | undefined;
+    expect(renderGone).toBeTypeOf("function");
+    renderGone?.();
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("主框架重载导航时取消发起方请求，子框架导航不取消", async () => {
+    const signals: AbortSignal[] = [];
+    mocks.enhanceLyrics.mockImplementation((_request, signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise(() => {});
+    });
+    const { enhance } = getHandlers();
+    void enhance(event(1), request, "reload-request");
+    const navigate = mainSender.on.mock.calls.find(
+      (call: unknown[]) => call[0] === "did-start-navigation",
+    )?.[1] as ((...args: unknown[]) => void) | undefined;
+    expect(navigate).toBeTypeOf("function");
+    navigate?.({}, "https://example.test/sub", true, true);
+    expect(signals[0]?.aborted).toBe(false);
+    navigate?.({}, "https://example.test/", false, true);
+    expect(signals[0]?.aborted).toBe(true);
   });
 });

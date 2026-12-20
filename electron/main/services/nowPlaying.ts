@@ -57,6 +57,8 @@ let playSpeed = 1.0;
 let currentLyricOffsetMs = 0;
 /** 当前曲目是否已喜欢 */
 let currentLiked = false;
+/** 主进程播放器最近成功加载曲目的权威元数据，用于校验播放器增强授权 */
+let authoritativeTrack: Track | null = null;
 
 /** 内部事件总线 */
 const emitter = new EventEmitter<NowPlayingEvents>();
@@ -225,6 +227,17 @@ export const setLyricOffset = (trackId: string, offsetMs: number): void => {
   }
 };
 
+/**
+ * 记录主进程播放器实际成功加载的曲目，与渲染端展示快照分离
+ * @param track - 播放器加载的权威曲目元数据，停止或卸载时传 null
+ */
+export const setAuthoritativeTrack = (track: Track | null): void => {
+  authoritativeTrack = track;
+};
+
+/** 获取主进程播放器实际成功加载的权威曲目 */
+export const getAuthoritativeTrack = (): Track | null => authoritativeTrack;
+
 /** 拉取当前完整状态 */
 export const snapshot = (): NowPlayingSnapshot => ({
   track: currentTrack,
@@ -264,6 +277,7 @@ export const lyricSnapshot = () => ({
 /** 清空 */
 export const clear = (): void => {
   pendingTransition = null;
+  authoritativeTrack = null;
   currentTrack = null;
   currentLyric = [];
   currentSource = null;

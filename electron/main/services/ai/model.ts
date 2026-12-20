@@ -101,16 +101,31 @@ export const getActiveAiModel = async (): Promise<{
   model: string;
   apiKey: string;
 } | null> => {
-  const state = readPersisted();
-  const selected = state.models.find((item) => item.id === state.activeModelId);
-  if (!selected) return null;
-  const { plainText } = await decryptSecret(Buffer.from(selected.encryptedApiKey, "base64"));
-  return {
-    protocol: selected.protocol,
-    baseUrl: selected.baseUrl,
-    model: selected.model,
-    apiKey: plainText,
-  };
+  // 解密密钥期间可能切换或修改模型，解密完成后必须确认活动配置未变化再返回
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = readPersisted();
+    const selected = state.models.find((item) => item.id === state.activeModelId);
+    if (!selected) return null;
+    const { plainText } = await decryptSecret(Buffer.from(selected.encryptedApiKey, "base64"));
+    const latest = readPersisted();
+    const current = latest.models.find((item) => item.id === latest.activeModelId);
+    if (
+      current &&
+      current.id === selected.id &&
+      current.protocol === selected.protocol &&
+      current.baseUrl === selected.baseUrl &&
+      current.model === selected.model &&
+      current.encryptedApiKey === selected.encryptedApiKey
+    ) {
+      return {
+        protocol: selected.protocol,
+        baseUrl: selected.baseUrl,
+        model: selected.model,
+        apiKey: plainText,
+      };
+    }
+  }
+  return null;
 };
 
 /**
