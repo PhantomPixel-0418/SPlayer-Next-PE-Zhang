@@ -36,6 +36,8 @@ const props = withDefaults(
     bgAlwaysBelow?: boolean;
     /** 挂载时的初始播放时间（毫秒） */
     initialTime?: number;
+    /** 自定义当前歌词时间提供者（毫秒），缺省读取播放器时间并叠加歌词偏移 */
+    timeProvider?: () => number;
   }>(),
   {
     playing: false,
@@ -63,6 +65,10 @@ const emit = defineEmits<Emits>();
 
 const settings = useSettingsStore();
 const status = useStatusStore();
+
+/** 读取当前歌词时间，优先使用外部时间源 */
+const getTimelineTime = (): number =>
+  props.timeProvider ? props.timeProvider() : getCurrentTime() + status.lyricOffsetMs;
 
 const wrapperRef = ref<HTMLDivElement | null>(null);
 const playerRef = ref<CoreLyricPlayer>();
@@ -186,7 +192,7 @@ const handleVisibility = () => {
     isPreviousHidden.value = true;
   } else if (isPreviousHidden.value && !isFrozen.value && playerRef.value) {
     // 从隐藏恢复
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getTimelineTime();
     playerRef.value.setCurrentTime(currentTime, true);
     isPreviousHidden.value = false;
   }
@@ -302,7 +308,7 @@ watch(processedLyrics, (newLyrics) => {
   if (!initialized.value || isFrozen.value) {
     pendingLyrics = newLyrics;
   } else {
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getTimelineTime();
     playerRef.value.setLyricLines(newLyrics, currentTime);
     processLyricLanguage();
   }
@@ -344,7 +350,7 @@ const resume = () => {
     return;
   }
   if (pendingLyrics) {
-    const currentTime = getCurrentTime() + status.lyricOffsetMs;
+    const currentTime = getTimelineTime();
     playerRef.value?.setLyricLines(pendingLyrics, currentTime);
     processLyricLanguage();
     pendingLyrics = null;

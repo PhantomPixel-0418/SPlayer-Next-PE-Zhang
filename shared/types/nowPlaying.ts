@@ -41,6 +41,8 @@ export interface NowPlayingPositionSync {
 export interface NowPlayingLyricOffsetSync {
   /** 对应的 Track.id；null 表示当前无曲目 */
   trackId: string | null;
+  /** 保存偏移时使用的歌词源；null 表示当前没有歌词源 */
+  source: LyricData;
   /** 当前偏移（ms） */
   offsetMs: number;
 }

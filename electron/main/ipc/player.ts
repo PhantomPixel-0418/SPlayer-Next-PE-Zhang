@@ -332,6 +332,7 @@ onPlayerReset(() => {
   loadSeq++;
   eventPlayer = undefined;
   activeRefreshAt = undefined;
+  nowPlaying.setAuthoritativeTrack(null);
   void streamingPlayback.stopStreamingPlayback();
 });
 
@@ -392,6 +393,7 @@ const completeTrackLoad = (
     durationMs,
   });
   mediaService.setPlayState({ status: autoPlay ? "Playing" : "Paused" });
+  nowPlaying.setAuthoritativeTrack(authoritative);
   getMainWindow()?.setTitle(header);
   setTraySongName(header);
   setTrayPlayState(autoPlay ? "playing" : "paused");
@@ -484,6 +486,7 @@ export const registerPlayerIpc = (): void => {
     ) => {
       const seq = loadSeq;
       const current = getPlayer();
+      nowPlaying.beginAuthoritativeLoad();
       try {
         const automix = mode === "automix" ? getPreparedAutoMixPlan(id) : undefined;
         if (
@@ -590,6 +593,8 @@ export const registerPlayerIpc = (): void => {
           error: error instanceof Error ? error.message : String(error),
         });
         return fail(ErrorCode.UNKNOWN, error);
+      } finally {
+        nowPlaying.finishAuthoritativeLoad();
       }
     },
   );
@@ -626,6 +631,7 @@ export const registerPlayerIpc = (): void => {
     streamingServerId = authoritative?.source === "streaming" ? authoritative.serverId : undefined;
     void streamingPlayback.stopStreamingPlayback();
     if (!options.preparedId) cancelPreparedTrack();
+    nowPlaying.beginAuthoritativeLoad();
     try {
       const inst = getPlayer();
       if (authoritative?.source === "streaming" && !options.preparedId) inst.stop();
@@ -762,6 +768,8 @@ export const registerPlayerIpc = (): void => {
         await songCache.invalidate(source);
       }
       return { ...fail(code, error), httpStatus: httpStatusFromError(error) };
+    } finally {
+      nowPlaying.finishAuthoritativeLoad();
     }
   });
 
@@ -799,6 +807,7 @@ export const registerPlayerIpc = (): void => {
       activeCueRange = null;
       activeRefreshAt = undefined;
       setCurrentTransitionRange();
+      nowPlaying.setAuthoritativeTrack(null);
       getPlayer().stop();
       return { success: true };
     } catch (error) {

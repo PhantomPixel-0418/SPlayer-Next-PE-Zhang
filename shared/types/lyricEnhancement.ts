@@ -37,6 +37,12 @@ export interface LyricEnhancementResult {
 
 /** 歌词增强 IPC，仅主进程接触密钥和磁盘缓存 */
 export interface LyricEnhancementApi {
-  enhance: (request: LyricEnhancementRequest) => Promise<LyricEnhancementResult>;
+  /** 播放器歌词增强，按 requestId 登记并取消在途或排队请求 */
+  enhance: (request: LyricEnhancementRequest, requestId: string) => Promise<LyricEnhancementResult>;
+  /** 识曲候选预览增强，由主进程独立计算预览并发配额 */
+  preview: (request: LyricEnhancementRequest, requestId: string) => Promise<LyricEnhancementResult>;
+  /** 下一首歌词预热增强，使用独立预热配额并支持按 requestId 取消 */
+  preheat: (request: LyricEnhancementRequest, requestId: string) => Promise<LyricEnhancementResult>;
+  cancel: (requestId: string) => void;
   clearCache: () => Promise<void>;
 }

@@ -15,6 +15,8 @@ interface PreloadedLyric {
   controller: { cancelled: boolean };
   /** 预载结果，未完成时为 undefined */
   lyric?: ResolvedLyric | null;
+  /** 已发出的歌词增强预热请求标识，用于取消尚未发出的任务 */
+  enhancementRequestId?: string;
 }
 
 let preloaded: PreloadedLyric | null = null;
@@ -67,19 +69,29 @@ const buildContextKey = (): string => {
   ]);
 };
 
-/** 清空下一首歌词预载结果 */
+/** 清空下一首歌词预载结果并取消仍在排队的增强预热 */
 export const invalidatePreloadedLyric = (): void => {
-  if (preloaded) preloaded.controller.cancelled = true;
+  if (preloaded) {
+    preloaded.controller.cancelled = true;
+    if (preloaded.enhancementRequestId) {
+      window.api.lyricEnhancement.cancel(preloaded.enhancementRequestId);
+    }
+  }
   preloaded = null;
 };
 
 /**
  * 预先向主进程发起歌词增强，让上一曲播放期间完成模型请求或命中去重中的请求
  * 预热与切歌提交共用解析管线和请求构造，保证主进程缓存键一致
+ * @param entry - 当前预载条目
  * @param track - 候选歌曲
  * @param lyric - 预载完成的歌词
  */
-const preheatLyricEnhancement = (track: Track, lyric: ResolvedLyric): void => {
+const preheatLyricEnhancement = (
+  entry: PreloadedLyric,
+  track: Track,
+  lyric: ResolvedLyric,
+): void => {
   const settings = useSettingsStore();
   const { llmTranslation, pronunciationOptimization, llmRuby } = settings.lyric;
   if (!llmTranslation && !pronunciationOptimization && !llmRuby) return;
@@ -101,8 +113,10 @@ const preheatLyricEnhancement = (track: Track, lyric: ResolvedLyric): void => {
     return;
   }
   if (!request) return;
+  const requestId = crypto.randomUUID();
+  entry.enhancementRequestId = requestId;
   window.api.lyricEnhancement
-    .enhance(request)
+    .preheat(request, requestId)
     .catch((err) => console.warn("[lyricPreload] 歌词增强预热失败:", err));
 };
 
@@ -123,7 +137,7 @@ export const preloadLyricForTrack = (track: Track): void => {
     .then((lyric) => {
       if (controller.cancelled) return;
       entry.lyric = lyric;
-      if (lyric) preheatLyricEnhancement(track, lyric);
+      if (lyric) preheatLyricEnhancement(entry, track, lyric);
     })
     .catch((err) => {
       console.warn("[lyricPreload] 歌词预载失败:", err);

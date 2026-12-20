@@ -71,7 +71,12 @@ vi.mock("@main/services/media", () => ({
     mocks.mediaEvent = callback;
   },
 }));
-vi.mock("@main/services/nowPlaying", () => ({ prepareTransition: mocks.prepareTransition }));
+vi.mock("@main/services/nowPlaying", () => ({
+  prepareTransition: mocks.prepareTransition,
+  setAuthoritativeTrack: vi.fn(),
+  beginAuthoritativeLoad: vi.fn(),
+  finishAuthoritativeLoad: vi.fn(),
+}));
 vi.mock("@main/utils/broadcast", () => ({ sendToMain: vi.fn() }));
 vi.mock("@main/server/broadcast", () => ({ wsBroadcast: vi.fn() }));
 vi.mock("@main/utils/encoding", () => ({}));

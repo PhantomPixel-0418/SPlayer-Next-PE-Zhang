@@ -87,6 +87,12 @@ export const HOST_OS_KEY: keyof typeof OS_MAP =
 /** 宿主真实系统版本，作为未显式指定 os 时的 osver */
 export const HOST_OS_VERSION = `${osType()} ${release()}`;
 
+/** 官方 PC 客户端版本：识曲固定 UA 与匿名 EAPI 身份共用 */
+export const OFFICIAL_PC_VERSION = "3.1.37.205354";
+
+/** 官方 PC 客户端 User-Agent */
+export const OFFICIAL_PC_USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 NeteaseMusicDesktop/${OFFICIAL_PC_VERSION}`;
+
 /** 不同加密方式 + 设备类型下的 User-Agent */
 export const UA_MAP = {
   weapi: {

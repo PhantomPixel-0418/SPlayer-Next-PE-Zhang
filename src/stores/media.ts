@@ -61,12 +61,23 @@ export const useMediaStore = defineStore("media", () => {
     }
   };
 
+  /** 当前播放器歌词增强请求标识，歌词版本失效时用于取消未完成请求 */
+  let pendingEnhancementId: string | null = null;
+
+  /** 取消当前播放器尚未完成的歌词增强请求 */
+  const cancelPendingEnhancement = (): void => {
+    if (!pendingEnhancementId) return;
+    window.api.lyricEnhancement.cancel(pendingEnhancementId);
+    pendingEnhancementId = null;
+  };
+
   /**
    * 更新 track
    * @param newTrack - 新的歌曲信息
    * @param newDetail - 新的歌曲详细信息；省略则保留现有 detail
    */
   const setTrack = (newTrack: Track, newDetail?: TrackDetail): void => {
+    cancelPendingEnhancement();
     transformToken++;
     lyricEnhancementPending.value = false;
     lyricEnhancementWarnings.value = [];
@@ -129,6 +140,7 @@ export const useMediaStore = defineStore("media", () => {
 
   /** 重置歌词状态 */
   const resetLyricState = (): void => {
+    cancelPendingEnhancement();
     transformToken++;
     lyricEnhancementPending.value = false;
     lyricEnhancementWarnings.value = [];
@@ -168,6 +180,7 @@ export const useMediaStore = defineStore("media", () => {
    * @param input - 主歌词 + 可选翻译 / 音译；传 null 即清空
    */
   const setLyric = (source: LyricData, input: LyricInput | null): void => {
+    cancelPendingEnhancement();
     const currentTransformToken = ++transformToken;
     lyricEnhancementPending.value = false;
     lyricEnhancementWarnings.value = [];
@@ -221,19 +234,27 @@ export const useMediaStore = defineStore("media", () => {
           : "未创建（增强开关均关闭，或歌词不可增强）",
       );
     }
-    const enhancement = enhancementRequest
-      ? window.api.lyricEnhancement.enhance(enhancementRequest).catch((error) => {
-          if (import.meta.env.DEV) console.warn("[lyric-enhancement] IPC 调用失败", error);
-          return {
-            lines: nextLines,
-            warnings: [
-              settings.locale.startsWith("zh")
-                ? "歌词增强失败，请检查模型配置"
-                : "Lyric enhancement failed; check model settings",
-            ],
-          };
-        })
-      : null;
+    const requestId = enhancementRequest ? crypto.randomUUID() : null;
+    if (requestId) pendingEnhancementId = requestId;
+    const enhancement =
+      enhancementRequest && requestId
+        ? window.api.lyricEnhancement
+            .enhance(enhancementRequest, requestId)
+            .catch((error) => {
+              if (import.meta.env.DEV) console.warn("[lyric-enhancement] IPC 调用失败", error);
+              return {
+                lines: nextLines,
+                warnings: [
+                  settings.locale.startsWith("zh")
+                    ? "歌词增强失败，请检查模型配置"
+                    : "Lyric enhancement failed; check model settings",
+                ],
+              };
+            })
+            .finally(() => {
+              if (pendingEnhancementId === requestId) pendingEnhancementId = null;
+            })
+        : null;
     lyricEnhancementPending.value = enhancement !== null;
     if (needsCjkTransform || enhancement) {
       const displayLines = needsCjkTransform
@@ -283,6 +304,7 @@ export const useMediaStore = defineStore("media", () => {
 
   /** 清空所有状态 */
   const clear = (): void => {
+    cancelPendingEnhancement();
     transformToken++;
     lyricEnhancementPending.value = false;
     lyricEnhancementWarnings.value = [];

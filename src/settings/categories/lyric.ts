@@ -287,6 +287,13 @@ const lyricCategory: SettingCategory = {
           tag: { text: "Beta" },
         },
         {
+          key: "previewEnhancement",
+          type: "switch",
+          binding: { store: "settings", path: "lyric.previewEnhancement" },
+          defaultValue: false,
+          tag: { text: "Beta" },
+        },
+        {
           key: "lyricEnhancementConfig",
           type: "custom",
           component: LyricEnhancementConfig,

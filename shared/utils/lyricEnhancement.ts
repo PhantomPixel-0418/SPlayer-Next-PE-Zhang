@@ -1,5 +1,27 @@
 import type { LyricWord } from "lyric-kit";
 import type { EnhancedLyricLine, PronunciationGranularity } from "@shared/types/lyricEnhancement";
+import type { LyricData } from "@shared/types/lyrics";
+import type { Track } from "@shared/types/player";
+
+/**
+ * 生成标识当前曲目与歌词版本的键，供渲染端与主进程核验增强请求来源
+ * @param track - 当前曲目
+ * @param source - 当前歌词源
+ * @returns 歌词版本键
+ */
+export const buildLyricVersionKey = (
+  track: Pick<Track, "source" | "serverId" | "serverRevision" | "id"> | null | undefined,
+  source: NonNullable<LyricData>,
+): string =>
+  JSON.stringify([
+    track?.source,
+    track?.serverId,
+    track?.serverRevision,
+    track?.id,
+    source.source,
+    source.platform,
+    source.format,
+  ]);
 
 /** 需要音译的 CJK 文本，含扩展区汉字（粤语等方言用字）与谚文 */
 const PRONUNCIATION_TEXT =

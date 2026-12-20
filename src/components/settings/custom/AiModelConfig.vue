@@ -61,6 +61,11 @@ const applyState = (state: Awaited<ReturnType<typeof window.api.aiModel.list>>):
   activeModelId.value = state.activeModelId;
 };
 
+/** 通知当前歌词按最新模型配置重新核定并提交增强 */
+const notifyModelChanged = (): void => {
+  window.dispatchEvent(new Event("lyric-enhancement:changed"));
+};
+
 const load = async (): Promise<void> => {
   loading.value = true;
   try {
@@ -115,6 +120,7 @@ const handleSubmit = async (): Promise<void> => {
   formError.value = null;
   try {
     applyState(await window.api.aiModel.save(toRaw(form.value)));
+    notifyModelChanged();
     toast.success(t(editingId.value ? "settings.aiModel.updated" : "settings.aiModel.added"));
     dialogOpen.value = false;
   } catch (error) {
@@ -129,6 +135,7 @@ const handleActivate = async (id: string): Promise<void> => {
   switchingId.value = id;
   try {
     applyState(await window.api.aiModel.setActive(id));
+    notifyModelChanged();
     toast.success(t("settings.aiModel.activated"));
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));
@@ -149,6 +156,7 @@ const handleConfirmRemove = async (): Promise<void> => {
   if (!id) return;
   try {
     applyState(await window.api.aiModel.remove(id));
+    notifyModelChanged();
     toast.success(t("settings.aiModel.removed"));
   } catch (error) {
     toast.error(error instanceof Error ? error.message : String(error));

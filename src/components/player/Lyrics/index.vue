@@ -11,6 +11,8 @@ const props = withDefaults(
     initialTime?: number;
     /** 是否正在播放 */
     playing?: boolean;
+    /** 自定义当前歌词时间提供者（毫秒） */
+    timeProvider?: () => number;
   }>(),
   {
     initialTime: 0,
@@ -78,6 +80,7 @@ defineExpose({
     :show-romanization="settings.lyric.showRomanization"
     :show-word-romanization="settings.lyric.showWordRomanization"
     :bg-always-below="settings.lyric.bgAlwaysBelow"
+    :time-provider="props.timeProvider"
     @seek="emit('seek', $event)"
     @ready="emit('ready')"
   >

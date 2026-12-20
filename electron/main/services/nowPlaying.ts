@@ -21,6 +21,8 @@ type NowPlayingEvents = {
   "lyric-offset-change": [NowPlayingLyricOffsetSync];
   /** 当前曲目喜欢状态变化 */
   "like-state-change": [{ liked: boolean }];
+  /** 权威曲目或加载状态变化 */
+  "authoritative-change": [];
 };
 
 /** 当前歌曲轻量信息 */
@@ -57,6 +59,10 @@ let playSpeed = 1.0;
 let currentLyricOffsetMs = 0;
 /** 当前曲目是否已喜欢 */
 let currentLiked = false;
+/** 主进程播放器最近成功加载曲目的权威元数据，用于校验播放器增强授权 */
+let authoritativeTrack: Track | null = null;
+/** 正在进行的权威曲目加载数量 */
+let authoritativeLoadsInFlight = 0;
 
 /** 内部事件总线 */
 const emitter = new EventEmitter<NowPlayingEvents>();
@@ -126,6 +132,7 @@ export const update = (track: Track | null, lyric: LyricLine[], source: LyricDat
     currentLyricOffsetMs = readOffset(track?.id, source);
     emitter.emit("lyric-offset-change", {
       trackId: track?.id ?? null,
+      source,
       offsetMs: currentLyricOffsetMs,
     });
   }
@@ -220,8 +227,41 @@ export const setLyricOffset = (trackId: string, offsetMs: number): void => {
   // 影响当前曲目则更新运行时缓存并广播
   if (currentTrack && currentTrack.id === trackId) {
     currentLyricOffsetMs = value;
-    emitter.emit("lyric-offset-change", { trackId, offsetMs: value });
+    emitter.emit("lyric-offset-change", { trackId, source: currentSource, offsetMs: value });
   }
+};
+
+/**
+ * 记录主进程播放器实际成功加载的曲目，与渲染端展示快照分离
+ * @param track - 播放器加载的权威曲目元数据，停止或卸载时传 null
+ */
+export const setAuthoritativeTrack = (track: Track | null): void => {
+  authoritativeTrack = track;
+  emitter.emit("authoritative-change");
+};
+
+/** 获取主进程播放器实际成功加载的权威曲目 */
+export const getAuthoritativeTrack = (): Track | null => authoritativeTrack;
+
+/** 标记一次原生加载或交叉交接开始，用于延迟核定播放器增强类别 */
+export const beginAuthoritativeLoad = (): void => {
+  authoritativeLoadsInFlight += 1;
+  emitter.emit("authoritative-change");
+};
+
+/** 标记一次权威曲目加载流程结束并通知等待方重新核定 */
+export const finishAuthoritativeLoad = (): void => {
+  if (authoritativeLoadsInFlight > 0) authoritativeLoadsInFlight -= 1;
+  emitter.emit("authoritative-change");
+};
+
+/** 是否存在尚未完成的权威曲目加载 */
+export const isAuthoritativeLoadInFlight = (): boolean => authoritativeLoadsInFlight > 0;
+
+/** 订阅权威曲目与加载状态变化 */
+export const onAuthoritativeStateChange = (listener: () => void): (() => void) => {
+  emitter.on("authoritative-change", listener);
+  return () => emitter.off("authoritative-change", listener);
 };
 
 /** 拉取当前完整状态 */
@@ -263,6 +303,9 @@ export const lyricSnapshot = () => ({
 /** 清空 */
 export const clear = (): void => {
   pendingTransition = null;
+  authoritativeTrack = null;
+  authoritativeLoadsInFlight = 0;
+  emitter.emit("authoritative-change");
   currentTrack = null;
   currentLyric = [];
   currentSource = null;
@@ -273,7 +316,7 @@ export const clear = (): void => {
     emitter.emit("like-state-change", { liked: false });
   }
   emitter.emit("lyric-change", snapshot());
-  emitter.emit("lyric-offset-change", { trackId: null, offsetMs: 0 });
+  emitter.emit("lyric-offset-change", { trackId: null, source: null, offsetMs: 0 });
 };
 
 /** 订阅歌曲切换 */
