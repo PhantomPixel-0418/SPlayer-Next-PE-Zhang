@@ -1296,3 +1296,114 @@ test("预热类别不受预览并发上限阻挡", async (t) => {
   const results = await Promise.all([...previews, preheat]);
   for (const result of results) assert.deepEqual(result.warnings, []);
 });
+
+test("共享任务原创建者降级超配额后继续重新排队", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<{
+    resolve: (response: Response) => void;
+    signal?: AbortSignal;
+  }> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: (_url, options) =>
+      new Promise<Response>((resolve, reject) => {
+        const signal = options?.signal as AbortSignal | undefined;
+        pending.push({ resolve, signal });
+        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
+          once: true,
+        });
+      }),
+  });
+  /** 等待指定数量的模型请求进入在途状态 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  const shared = { ...input(), versionKey: "shared-creator" };
+  const original = service.enhanceLyrics(shared, undefined, { preview: true });
+  await waitForRequests(1);
+  const playerController = new AbortController();
+  const player = service.enhanceLyrics({ ...shared }, playerController.signal);
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  const fills = Array.from({ length: 3 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `fill-${index}` }, undefined, {
+      preview: true,
+    }),
+  );
+  await waitForRequests(4);
+  const extra = service.enhanceLyrics({ ...input(), versionKey: "extra" }, undefined, {
+    preview: true,
+  });
+  await waitForRequests(5);
+  playerController.abort();
+  await player;
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending[0]?.signal?.aborted, true);
+  pending[1]!.resolve(openai([{ id: 0, translation: "hello" }]));
+  await waitForRequests(6);
+  for (let index = 2; index < pending.length; index++) {
+    pending[index]!.resolve(openai([{ id: 0, translation: "hello" }]));
+  }
+  const results = await Promise.all([original, ...fills, extra]);
+  for (const result of results) {
+    assert.equal(result.lines[0].translatedLyric, "hello");
+    assert.deepEqual(result.warnings, []);
+  }
+});
+
+test("预览与预热共享后台配额并为播放器保留槽位", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pending: Array<(response: Response) => void> = [];
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => ({
+      protocol: "openai-compatible",
+      baseUrl: "https://example.test/v1",
+      model: "test",
+      apiKey: "secret",
+    }),
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 等待指定数量的模型请求进入在途状态 */
+  const waitForRequests = async (count: number): Promise<void> => {
+    for (let i = 0; i < 100 && pending.length < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  const previews = Array.from({ length: 4 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `preview-${index}` }, undefined, {
+      preview: true,
+    }),
+  );
+  await waitForRequests(4);
+  const preheats = Array.from({ length: 3 }, (_, index) =>
+    service.enhanceLyrics({ ...input(), versionKey: `preheat-${index}` }, undefined, {
+      category: "preheat",
+    }),
+  );
+  await waitForRequests(5);
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pending.length, 5);
+  const player = service.enhanceLyrics({ ...input(), versionKey: "player-reserved" });
+  await waitForRequests(6);
+  assert.equal(pending.length, 6);
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  await waitForRequests(7);
+  for (const resolve of pending.slice(1)) resolve(openai([{ id: 0, translation: "hello" }]));
+  await waitForRequests(8);
+  for (const resolve of pending.slice(7)) resolve(openai([{ id: 0, translation: "hello" }]));
+  const results = await Promise.all([...previews, ...preheats, player]);
+  for (const result of results) assert.deepEqual(result.warnings, []);
+});

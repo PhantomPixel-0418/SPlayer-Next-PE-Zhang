@@ -1,5 +1,6 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { LyricLine } from "lyric-kit";
+import type { Track } from "@shared/types/player";
 import type { LyricEnhancementRequest } from "@shared/types/lyricEnhancement";
 import { buildLyricVersionKey } from "@shared/utils/lyricEnhancement";
 import {
@@ -16,6 +17,11 @@ const REQUEST_LIMITS: Record<LyricEnhancementCategory, number> = {
   preview: 32,
   preheat: 8,
 };
+
+/** 等待原生播放器启动权威加载的宽限时长，超时仍无加载则按预览处理 */
+const AUTHORITATIVE_WAIT_GRACE_MS = 500;
+/** 等待权威加载期间请求被取消的错误文案 */
+const CANCELLED_ENHANCEMENT_ERROR = "歌词增强请求已取消";
 
 /** 已登记的增强请求、发起方及核定类别 */
 interface ActiveRequest {
@@ -154,6 +160,28 @@ const hasSameLyricBody = (
 };
 
 /**
+ * 判断事件是否来自主窗口
+ * @param event - IPC 调用事件
+ * @returns 发起方是否为主窗口渲染进程
+ */
+const isMainWindowSender = (event: IpcMainInvokeEvent): boolean => {
+  const mainWindow = getMainWindow();
+  return !!mainWindow && mainWindow.webContents === event.sender;
+};
+
+/**
+ * 比较主进程记录与渲染端展示的曲目身份字段是否一致
+ * @param first - 第一个曲目
+ * @param second - 第二个曲目
+ * @returns 曲目来源、标识与版本是否一致
+ */
+const sameTrackIdentity = (first: Track, second: Track): boolean =>
+  first.source === second.source &&
+  first.id === second.id &&
+  first.serverId === second.serverId &&
+  first.serverRevision === second.serverRevision;
+
+/**
  * 判断增强请求是否来自主窗口且对应当前播放的曲目、歌词版本与正文
  * 当前播放曲目以主进程播放器实际成功加载的权威元数据为准，不信任渲染端展示快照
  * @param event - IPC 调用事件
@@ -166,28 +194,117 @@ const isCurrentPlaybackRequest = (
 ): boolean => {
   if (!request || typeof request !== "object" || typeof request.versionKey !== "string")
     return false;
-  const mainWindow = getMainWindow();
-  if (!mainWindow || mainWindow.webContents !== event.sender) return false;
+  if (!isMainWindowSender(event)) return false;
   const loaded = nowPlaying.getAuthoritativeTrack();
   const snapshot = nowPlaying.snapshot();
   if (!loaded || !snapshot.track || !snapshot.source) return false;
-  if (
-    loaded.source !== snapshot.track.source ||
-    loaded.id !== snapshot.track.id ||
-    loaded.serverId !== snapshot.track.serverId ||
-    loaded.serverRevision !== snapshot.track.serverRevision
-  ) {
-    return false;
-  }
+  if (!sameTrackIdentity(loaded, snapshot.track)) return false;
   if (request.versionKey !== buildLyricVersionKey(snapshot.track, snapshot.source)) return false;
   return hasSameLyricBody(request.lines, snapshot.lyric);
+};
+
+/**
+ * 同步判定播放器通道的增强类别
+ * @param event - IPC 调用事件
+ * @param request - 歌词增强请求
+ * @returns 可立即确定的类别，需要等待新曲权威加载完成时返回 null
+ */
+const resolvePlaybackCategoryImmediately = (
+  event: IpcMainInvokeEvent,
+  request: LyricEnhancementRequest,
+): LyricEnhancementCategory | null => {
+  if (isCurrentPlaybackRequest(event, request)) return "player";
+  if (!isMainWindowSender(event)) return "preview";
+  const snapshot = nowPlaying.snapshot();
+  if (!snapshot.track) return "preview";
+  const loaded = nowPlaying.getAuthoritativeTrack();
+  // 权威曲目已与展示曲目一致却不匹配版本或正文时应按预览处理，不再等待加载
+  if (loaded && sameTrackIdentity(loaded, snapshot.track)) return "preview";
+  return null;
+};
+
+/**
+ * 在渲染端歌词先于原生加载提交时等待权威曲目更新，再核定播放器增强类别
+ * @param event - IPC 调用事件
+ * @param request - 歌词增强请求
+ * @param signal - 请求取消信号
+ * @returns 权威加载完成或宽限期结束后核定的类别
+ */
+const waitForPlaybackCategory = (
+  event: IpcMainInvokeEvent,
+  request: LyricEnhancementRequest,
+  signal: AbortSignal,
+): Promise<LyricEnhancementCategory> => {
+  if (signal.aborted) return Promise.reject(new Error(CANCELLED_ENHANCEMENT_ERROR));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let sawLoading = nowPlaying.isAuthoritativeLoadInFlight();
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let stopListening = (): void => {};
+    /** 清理监听与宽限定时器 */
+    const cleanup = (): void => {
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      stopListening();
+      signal.removeEventListener("abort", onAbort);
+    };
+    /** 完成类别核定 */
+    const finish = (category: LyricEnhancementCategory): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(category);
+    };
+    /** 以取消错误结束等待 */
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(CANCELLED_ENHANCEMENT_ERROR));
+    };
+    /** 按当前权威状态重新评估类别 */
+    const evaluate = (fromStateEvent: boolean): void => {
+      if (settled) return;
+      if (isCurrentPlaybackRequest(event, request)) {
+        finish("player");
+        return;
+      }
+      if (nowPlaying.isAuthoritativeLoadInFlight()) {
+        sawLoading = true;
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        return;
+      }
+      if (sawLoading || fromStateEvent) finish("preview");
+    };
+    stopListening = nowPlaying.onAuthoritativeStateChange(() => evaluate(true));
+    signal.addEventListener("abort", onAbort, { once: true });
+    evaluate(false);
+    if (!settled && !sawLoading) {
+      graceTimer = setTimeout(() => {
+        graceTimer = null;
+        if (settled) return;
+        if (isCurrentPlaybackRequest(event, request)) {
+          finish("player");
+        } else if (nowPlaying.isAuthoritativeLoadInFlight()) {
+          sawLoading = true;
+        } else {
+          finish("preview");
+        }
+      }, AUTHORITATIVE_WAIT_GRACE_MS);
+    }
+  });
 };
 
 /**
  * 登记并执行歌词增强请求，请求类别仅由主进程按通道、发起方与当前播放状态核定
  * @param event - IPC 调用事件
  * @param request - 歌词增强请求
- * @param requestId - 可选的调用方请求标识
+ * @param requestId - 必填的调用方请求标识
  * @param requested - 调用通道请求的类别
  * @returns 增强后的歌词及警告
  */
@@ -197,45 +314,60 @@ const handleEnhance = async (
   requestId: unknown,
   requested: LyricEnhancementCategory,
 ) => {
+  if (typeof requestId !== "string" || !requestId || requestId.length > 128) {
+    throw new Error("歌词增强请求标识无效");
+  }
+  const id = requestId;
   const owner = event.sender.id;
-  let id: string | null = null;
-  if (requestId !== undefined) {
-    if (typeof requestId !== "string" || !requestId || requestId.length > 128) {
-      throw new Error("歌词增强请求标识无效");
+  let deferredCategory = false;
+  let category: LyricEnhancementCategory;
+  if (requested === "player") {
+    const immediate = resolvePlaybackCategoryImmediately(event, request);
+    if (immediate) {
+      category = immediate;
+    } else {
+      category = "player";
+      deferredCategory = true;
     }
-    id = requestId;
-  }
-  if (requested === "preheat" && !id) throw new Error("歌词增强请求标识无效");
-  let category: LyricEnhancementCategory = "preview";
-  if (requested === "player" && isCurrentPlaybackRequest(event, request)) {
-    category = "player";
   } else if (requested === "preheat") {
-    const mainWindow = getMainWindow();
-    if (mainWindow?.webContents === event.sender) category = "preheat";
+    category = isMainWindowSender(event) ? "preheat" : "preview";
+  } else {
+    category = "preview";
   }
-  let entry: ActiveRequest | undefined;
-  if (id) {
-    const existing = activeRequests.get(id);
-    if (existing && existing.owner !== owner) {
-      throw new Error("歌词增强请求标识冲突");
-    }
-    if (existing) cancelOwnedRequest(id, owner);
-    const limit = REQUEST_LIMITS[category];
-    let categoryCount = 0;
-    for (const active of activeRequests.values()) {
-      if (active.category === category) categoryCount += 1;
-    }
-    if (categoryCount >= limit) {
-      throw new Error("歌词增强请求过多，请稍后重试");
-    }
-    trackOwner(event.sender, owner);
-    entry = { controller: new AbortController(), owner, category };
-    activeRequests.set(id, entry);
+  const existing = activeRequests.get(id);
+  if (existing && existing.owner !== owner) {
+    throw new Error("歌词增强请求标识冲突");
   }
+  if (existing) cancelOwnedRequest(id, owner);
+  const limit = REQUEST_LIMITS[category];
+  let categoryCount = 0;
+  for (const active of activeRequests.values()) {
+    if (active.category === category) categoryCount += 1;
+  }
+  if (categoryCount >= limit) {
+    throw new Error("歌词增强请求过多，请稍后重试");
+  }
+  trackOwner(event.sender, owner);
+  const entry: ActiveRequest = { controller: new AbortController(), owner, category };
+  activeRequests.set(id, entry);
   try {
-    return await enhanceLyrics(request, entry?.controller.signal, { category });
+    if (deferredCategory) {
+      category = await waitForPlaybackCategory(event, request, entry.controller.signal);
+      if (category !== entry.category) {
+        let targetCount = 0;
+        for (const active of activeRequests.values()) {
+          if (active.category === category) targetCount += 1;
+        }
+        if (targetCount >= REQUEST_LIMITS[category]) {
+          throw new Error("歌词增强请求过多，请稍后重试");
+        }
+        entry.category = category;
+      }
+    }
+    if (entry.controller.signal.aborted) throw new Error(CANCELLED_ENHANCEMENT_ERROR);
+    return await enhanceLyrics(request, entry.controller.signal, { category });
   } finally {
-    if (id && entry && activeRequests.get(id) === entry) {
+    if (activeRequests.get(id) === entry) {
       activeRequests.delete(id);
       releaseOwner(owner);
     }
@@ -246,17 +378,17 @@ const handleEnhance = async (
 export const registerLyricEnhancementIpc = (): void => {
   ipcMain.handle(
     "lyricEnhancement:enhance",
-    (event, request: LyricEnhancementRequest, requestId?: unknown) =>
+    (event, request: LyricEnhancementRequest, requestId: unknown) =>
       handleEnhance(event, request, requestId, "player"),
   );
   ipcMain.handle(
     "lyricEnhancement:preview",
-    (event, request: LyricEnhancementRequest, requestId?: unknown) =>
+    (event, request: LyricEnhancementRequest, requestId: unknown) =>
       handleEnhance(event, request, requestId, "preview"),
   );
   ipcMain.handle(
     "lyricEnhancement:preheat",
-    (event, request: LyricEnhancementRequest, requestId?: unknown) =>
+    (event, request: LyricEnhancementRequest, requestId: unknown) =>
       handleEnhance(event, request, requestId, "preheat"),
   );
   ipcMain.on("lyricEnhancement:cancel", (event, requestId: unknown) => {

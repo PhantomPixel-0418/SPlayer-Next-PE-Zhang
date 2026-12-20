@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   clearCache: vi.fn(),
   snapshot: vi.fn(),
   getAuthoritativeTrack: vi.fn(),
+  isAuthoritativeLoadInFlight: vi.fn(),
+  onAuthoritativeStateChange: vi.fn(),
   getMainWindow: vi.fn(),
 }));
 
@@ -23,6 +25,8 @@ vi.mock("@main/services/lyricEnhancement", () => ({
 vi.mock("@main/services/nowPlaying", () => ({
   snapshot: mocks.snapshot,
   getAuthoritativeTrack: mocks.getAuthoritativeTrack,
+  isAuthoritativeLoadInFlight: mocks.isAuthoritativeLoadInFlight,
+  onAuthoritativeStateChange: mocks.onAuthoritativeStateChange,
 }));
 vi.mock("@main/window", () => ({ getMainWindow: mocks.getMainWindow }));
 
@@ -97,6 +101,10 @@ describe("歌词增强 IPC 请求所有权", () => {
     });
     mocks.getAuthoritativeTrack.mockReset();
     mocks.getAuthoritativeTrack.mockReturnValue(currentTrack);
+    mocks.isAuthoritativeLoadInFlight.mockReset();
+    mocks.isAuthoritativeLoadInFlight.mockReturnValue(false);
+    mocks.onAuthoritativeStateChange.mockReset();
+    mocks.onAuthoritativeStateChange.mockReturnValue(() => {});
     mainSender = makeSender(1);
     mocks.getMainWindow.mockReset();
     mocks.getMainWindow.mockReturnValue({ webContents: mainSender });
@@ -233,7 +241,7 @@ describe("歌词增强 IPC 请求所有权", () => {
       return new Promise(() => {});
     });
     const otherSender = makeSender(2);
-    const { enhance } = getHandlers();
+    const { enhance, cancel } = getHandlers();
     void enhance(event(1), request, "main-owner");
     const otherRequest = {
       ...request,
@@ -250,12 +258,16 @@ describe("歌词增强 IPC 请求所有权", () => {
     destroyed?.();
     expect(mainSignal.aborted).toBe(true);
     expect(otherSignal.aborted).toBe(false);
+    cancel({ sender: otherSender } as never, "other-owner");
   });
 
-  it("显式传入无效请求标识时在启动前报错", async () => {
-    const { enhance } = getHandlers();
+  it("所有通道强制要求有效请求标识并在启动前报错", async () => {
+    const { enhance, preview, preheat } = getHandlers();
+    await expect(enhance(event(1), request as never)).rejects.toThrow("标识无效");
+    await expect(preview(event(1), request as never)).rejects.toThrow("标识无效");
+    await expect(preheat(event(1), request as never)).rejects.toThrow("标识无效");
     await expect(enhance(event(1), request, "")).rejects.toThrow("标识无效");
-    await expect(enhance(event(1), request, "x".repeat(129))).rejects.toThrow("标识无效");
+    await expect(preview(event(1), request, "x".repeat(129))).rejects.toThrow("标识无效");
     expect(mocks.enhanceLyrics).not.toHaveBeenCalled();
   });
 
@@ -296,17 +308,110 @@ describe("歌词增强 IPC 请求所有权", () => {
     });
   });
 
-  it("播放器类别要求展示曲目与主进程实际加载曲目一致", async () => {
-    mocks.enhanceLyrics.mockResolvedValue(result);
+  it("展示曲目与主进程实际加载曲目不一致时加载结束后按预览处理", async () => {
+    const listeners = new Set<() => void>();
+    let loading = false;
     mocks.getAuthoritativeTrack.mockReturnValue({
       ...(currentTrack as Record<string, unknown>),
       id: "other",
     });
+    mocks.isAuthoritativeLoadInFlight.mockImplementation(() => loading);
+    mocks.onAuthoritativeStateChange.mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+    mocks.enhanceLyrics.mockResolvedValue(result);
     const { enhance } = getHandlers();
-    await enhance(event(1), request, "mismatched-loaded-track");
+    const pending = enhance(event(1), request, "mismatched-loaded-track");
+    loading = true;
+    listeners.forEach((listener) => listener());
+    loading = false;
+    listeners.forEach((listener) => listener());
+    await expect(pending).resolves.toEqual(result);
     expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
       category: "preview",
     });
+  });
+
+  it("歌词先于原生加载提交时等待权威曲目更新并按播放器类别执行", async () => {
+    const listeners = new Set<() => void>();
+    let loading = false;
+    let loaded = { ...(currentTrack as Record<string, unknown>), id: "old" };
+    mocks.getAuthoritativeTrack.mockImplementation(() => loaded);
+    mocks.isAuthoritativeLoadInFlight.mockImplementation(() => loading);
+    mocks.onAuthoritativeStateChange.mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+    mocks.enhanceLyrics.mockResolvedValue(result);
+    const { enhance } = getHandlers();
+    const pending = enhance(event(1), request, "deferred-player");
+    expect(mocks.enhanceLyrics).not.toHaveBeenCalled();
+    loading = true;
+    listeners.forEach((listener) => listener());
+    loaded = currentTrack;
+    listeners.forEach((listener) => listener());
+    await expect(pending).resolves.toEqual(result);
+    expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
+      category: "player",
+    });
+    expect(listeners.size).toBe(0);
+  });
+
+  it("等待权威加载失败并降为预览时仍受预览配额限制", async () => {
+    const listeners = new Set<() => void>();
+    let loading = false;
+    const releases: Array<() => void> = [];
+    mocks.getAuthoritativeTrack.mockReturnValue({
+      ...(currentTrack as Record<string, unknown>),
+      id: "old",
+    });
+    mocks.isAuthoritativeLoadInFlight.mockImplementation(() => loading);
+    mocks.onAuthoritativeStateChange.mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    });
+    mocks.enhanceLyrics.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releases.push(() => resolve(result));
+        }),
+    );
+    const { enhance, preview } = getHandlers();
+    const previews = Array.from({ length: 32 }, (_, index) =>
+      preview(event(1), request, `preview-full-${index}`),
+    );
+    const pending = enhance(event(1), request, "downgrade-preview");
+    const assertion = expect(pending).rejects.toThrow("请求过多");
+    loading = true;
+    listeners.forEach((listener) => listener());
+    loading = false;
+    listeners.forEach((listener) => listener());
+    await assertion;
+    expect(mocks.enhanceLyrics).toHaveBeenCalledTimes(32);
+    releases.forEach((release) => release());
+    await expect(Promise.all(previews)).resolves.toHaveLength(32);
+  });
+
+  it("没有原生加载启动时宽限期结束后按预览处理", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getAuthoritativeTrack.mockReturnValue({
+        ...(currentTrack as Record<string, unknown>),
+        id: "old",
+      });
+      mocks.enhanceLyrics.mockResolvedValue(result);
+      const { enhance } = getHandlers();
+      const pending = enhance(event(1), request, "grace-preview");
+      const assertion = expect(pending).resolves.toEqual(result);
+      await vi.advanceTimersByTimeAsync(500);
+      await assertion;
+      expect(mocks.enhanceLyrics).toHaveBeenCalledWith(request, expect.any(AbortSignal), {
+        category: "preview",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("预热通道使用独立类别且要求请求标识，其他窗口降级为预览", async () => {

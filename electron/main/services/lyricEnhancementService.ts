@@ -59,6 +59,8 @@ const MAX_INFLIGHT_REQUESTS = 8;
 const MAX_PREVIEW_INFLIGHT = 4;
 /** 下一首歌词预热并发上限，独立于识曲预览占用空闲容量 */
 const MAX_PREHEAT_INFLIGHT = 4;
+/** 后台类别（预览与预热）合计并发上限，为播放器单轮最多三个模型任务预留容量 */
+const MAX_BACKGROUND_INFLIGHT = 5;
 /** 识曲预览等待队列上限，避免预览请求无限堆积 */
 const MAX_PREVIEW_QUEUE = 8;
 /** 下一首歌词预热等待队列上限 */
@@ -192,6 +194,15 @@ export const createLyricEnhancementService = (options: {
     return count;
   };
 
+  /** 计算后台类别（预览与预热）当前合计占用的共享任务数量 */
+  const backgroundCount = (): number => {
+    let count = 0;
+    for (const entry of inflight.values()) {
+      if (entry.category !== "player") count++;
+    }
+    return count;
+  };
+
   /** 获取指定类别允许的并发上限 */
   const categoryLimit = (category: LyricEnhancementCategory): number =>
     category === "preview"
@@ -222,7 +233,11 @@ export const createLyricEnhancementService = (options: {
     if (nextCategory === entry.category) return;
     entry.category = nextCategory;
     // 共享任务转入受配额限制的类别时，超出目标类别上限需中止并按目标类别重新排队
-    if (nextCategory !== "player" && categoryCount(nextCategory) > categoryLimit(nextCategory)) {
+    if (
+      nextCategory !== "player" &&
+      (categoryCount(nextCategory) > categoryLimit(nextCategory) ||
+        backgroundCount() > MAX_BACKGROUND_INFLIGHT)
+    ) {
       entry.requeued = true;
       entry.controller.abort();
     }
@@ -658,46 +673,58 @@ Requirements:
       }
       const totalFull = inflight.size >= MAX_INFLIGHT_REQUESTS;
       const categoryFull =
-        category !== "player" && categoryCount(category) >= categoryLimit(category);
-      if (!totalFull && !categoryFull) break;
-      // 槽位暂时被占用时各类请求都等待下一次释放，避免预览占用挤掉播放器增强
-      await waitForSlot(signal, category, slotDeadline);
-      waited = true;
-    }
-    const created: InflightEnhancement = {
-      controller: new AbortController(),
-      waiters: new Map(),
-      category,
-      requeued: false,
-      promise: Promise.resolve([]),
-    };
-    created.promise = (async () => {
-      try {
-        const patch = await requestPatch(model, request, ids, task, created.controller.signal);
-        const serialized = JSON.stringify(patch);
-        if (
-          generation === cacheGeneration &&
-          !created.controller.signal.aborted &&
-          Buffer.byteLength(serialized) <= 512 * 1024
-        ) {
-          try {
-            fs.mkdirSync(cacheDir, { recursive: true });
-            atomicWriteSync(file, serialized);
-            pruneCache();
-          } catch {
-            /* 缓存不可用不影响增强结果 */
+        category !== "player" &&
+        (categoryCount(category) >= categoryLimit(category) ||
+          backgroundCount() >= MAX_BACKGROUND_INFLIGHT);
+      if (totalFull || categoryFull) {
+        // 槽位暂时被占用时各类请求都等待下一次释放，避免预览占用挤掉播放器增强
+        await waitForSlot(signal, category, slotDeadline);
+        waited = true;
+        continue;
+      }
+      const created: InflightEnhancement = {
+        controller: new AbortController(),
+        waiters: new Map(),
+        category,
+        requeued: false,
+        promise: Promise.resolve([]),
+      };
+      created.promise = (async () => {
+        try {
+          const patch = await requestPatch(model, request, ids, task, created.controller.signal);
+          const serialized = JSON.stringify(patch);
+          if (
+            generation === cacheGeneration &&
+            !created.controller.signal.aborted &&
+            Buffer.byteLength(serialized) <= 512 * 1024
+          ) {
+            try {
+              fs.mkdirSync(cacheDir, { recursive: true });
+              atomicWriteSync(file, serialized);
+              pruneCache();
+            } catch {
+              /* 缓存不可用不影响增强结果 */
+            }
+          }
+          return patch;
+        } finally {
+          if (inflight.get(inflightKey) === created) {
+            inflight.delete(inflightKey);
+            wakeSlotWaiters();
           }
         }
-        return patch;
-      } finally {
-        if (inflight.get(inflightKey) === created) {
-          inflight.delete(inflightKey);
-          wakeSlotWaiters();
+      })();
+      inflight.set(inflightKey, created);
+      try {
+        return await awaitSharedPatch(inflightKey, created, category, signal);
+      } catch (error) {
+        if (error === REQUEUE_SHARED) {
+          waited = true;
+          continue;
         }
+        throw error;
       }
-    })();
-    inflight.set(inflightKey, created);
-    return awaitSharedPatch(inflightKey, created, category, signal);
+    }
   };
 
   /**

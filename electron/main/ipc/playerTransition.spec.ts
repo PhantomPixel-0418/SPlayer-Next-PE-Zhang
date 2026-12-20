@@ -74,6 +74,8 @@ vi.mock("@main/services/media", () => ({
 vi.mock("@main/services/nowPlaying", () => ({
   prepareTransition: mocks.prepareTransition,
   setAuthoritativeTrack: vi.fn(),
+  beginAuthoritativeLoad: vi.fn(),
+  finishAuthoritativeLoad: vi.fn(),
 }));
 vi.mock("@main/utils/broadcast", () => ({ sendToMain: vi.fn() }));
 vi.mock("@main/server/broadcast", () => ({ wsBroadcast: vi.fn() }));

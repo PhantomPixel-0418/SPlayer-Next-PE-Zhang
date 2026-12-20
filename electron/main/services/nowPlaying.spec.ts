@@ -57,6 +57,24 @@ describe("交接后的歌词窗口锚点", () => {
     off();
   });
 
+  it("权威曲目或加载状态变化时通知等待方", async () => {
+    const service = await import("./nowPlaying");
+    const listener = vi.fn();
+    const off = service.onAuthoritativeStateChange(listener);
+
+    expect(service.isAuthoritativeLoadInFlight()).toBe(false);
+    service.beginAuthoritativeLoad();
+    expect(service.isAuthoritativeLoadInFlight()).toBe(true);
+    service.setAuthoritativeTrack({ id: "next" } as Track);
+    expect(service.getAuthoritativeTrack()?.id).toBe("next");
+    service.finishAuthoritativeLoad();
+    expect(service.isAuthoritativeLoadInFlight()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(3);
+    off();
+    service.setAuthoritativeTrack(null);
+    expect(listener).toHaveBeenCalledTimes(3);
+  });
+
   it("歌词偏移事件携带保存时使用的歌词源", async () => {
     const service = await import("./nowPlaying");
     const listener = vi.fn();
