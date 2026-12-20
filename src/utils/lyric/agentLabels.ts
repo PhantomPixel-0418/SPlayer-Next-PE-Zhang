@@ -1,0 +1,63 @@
+import type { LyricDisplayLine } from "@shared/types/lyrics";
+
+/** 标签分隔符 */
+const LABEL_SEPARATOR = " · ";
+
+/**
+ * 按行对齐方向组合演唱者与唱段
+ *
+ * 左对齐行把演唱者放在外侧，右对齐对唱行把唱段放在外侧，
+ * 与标签贴边显示的方向一致
+ * @param line - 当前歌词行
+ * @param agentName - 演唱者名称
+ * @param part - 唱段名称
+ * @returns 组合后的标签文本
+ */
+const composeLabel = (line: LyricDisplayLine, agentName: string, part: string): string =>
+  (line.isDuet ? [part, agentName] : [agentName, part]).filter(Boolean).join(LABEL_SEPARATOR);
+
+/**
+ * 计算每行歌词上方需要显示的演唱者与唱段标签
+ *
+ * 演唱者按身份变化、唱段按名称变化生成标签；
+ * 无名演唱者也会占用身份，保证具名演唱者再次出现时重新标注；
+ * 没有演唱者与唱段信息的行不推进状态，避免器乐行打断标签
+ * @param lines - 按显示顺序排列的歌词行
+ * @returns 与输入等长的标签数组，未变化的行为 undefined
+ */
+export const buildAgentLabels = (lines: readonly LyricDisplayLine[]): Array<string | undefined> => {
+  const labels: Array<string | undefined> = new Array(lines.length).fill(undefined);
+  let previousAgentKey = "";
+  let previousPart = "";
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line || line.isBG) continue;
+    const agentName = line.agentName?.trim() || "";
+    const agentId = line.agentId?.trim() || "";
+    const part = line.songPart?.trim() || "";
+    const agentKey = agentId || agentName;
+    if (!agentKey && !part) continue;
+    const agentChanged = Boolean(agentKey) && agentKey !== previousAgentKey;
+    const partChanged = Boolean(part) && part !== previousPart;
+    if (agentKey) previousAgentKey = agentKey;
+    if (part) previousPart = part;
+    if (!(agentChanged && agentName) && !partChanged) continue;
+    const label = composeLabel(line, agentName, part);
+    if (label) labels[index] = label;
+  }
+  return labels;
+};
+
+/**
+ * 把演唱者与唱段标签写入歌词行的展示副本
+ * @param lines - 原始歌词行
+ * @returns 带 agentLabel 的歌词行，无标签时保持原引用
+ */
+export const annotateAgentLabels = (lines: readonly LyricDisplayLine[]): LyricDisplayLine[] => {
+  const labels = buildAgentLabels(lines);
+  return lines.map((line, index) => {
+    const label = labels[index];
+    if (label === line.agentLabel) return line;
+    return { ...line, agentLabel: label };
+  });
+};

@@ -1,6 +1,6 @@
 import type { MediaInfo, PlaybackContext, Track, TrackDetail } from "@shared/types/player";
 import type { LyricFormat, LyricInput, LyricLine } from "lyric-kit";
-import type { LyricData } from "@shared/types/lyrics";
+import type { LyricData, LyricDisplayLine } from "@shared/types/lyrics";
 
 import { useSettingsStore } from "@/stores/settings";
 import { watchLyricPreference } from "@/services/lyric/loader";
@@ -42,7 +42,7 @@ export const useMediaStore = defineStore("media", () => {
   const wordTimed = computed(() => activeLyric.value?.wordTimed ?? false);
 
   /** 当前歌词解析结果 */
-  const parsedLyric = shallowRef<LyricLine[]>([]);
+  const parsedLyric = shallowRef<LyricDisplayLine[]>([]);
 
   /** 当前歌词文件制作者列表 */
   const lyricAuthors = ref<string[]>([]);

@@ -6,6 +6,8 @@ import { useSettingsStore } from "@/stores/settings";
 import { useFavorite } from "@/composables/useFavorite";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { useProgressLyric } from "@/composables/useProgressLyric";
+import { buildSongSections } from "@/utils/lyric/songSections";
+import type { SliderMarker } from "@/components/ui/sliderMarker";
 import { useFullPlayer } from "../../context";
 import * as player from "@/core/player";
 import { volumeGainToPosition, volumePositionToGain } from "@/utils/volume";
@@ -66,6 +68,16 @@ const volumePosition = computed(() => volumeGainToPosition(status.volume));
 const onSeekDragEnd = (value: number): void => {
   player.seek(snapToNearestLyric(value));
 };
+
+/** 播放条上的唱段刻度，悬浮显示阶段与演唱者 */
+const songMarkers = computed<SliderMarker[]>(() => {
+  if (duration.value <= 0) return [];
+  return buildSongSections(media.parsedLyric).map((section) => ({
+    value: section.time,
+    label: section.part,
+    description: section.agentName,
+  }));
+});
 
 /** 展开且可见时才允许进度条自走 */
 const { contentActive } = useFullPlayer();
@@ -197,6 +209,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :playing="isPlaying"
         :active="contentActive"
         :glow="status.transitioning"
+        :markers="songMarkers"
         @change="onSeekDragEnd"
       />
       <div

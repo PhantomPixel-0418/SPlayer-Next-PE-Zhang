@@ -1,5 +1,5 @@
-import type { LyricInput, LyricLine } from "lyric-kit";
-import type { LyricData } from "@shared/types/lyrics";
+import type { LyricInput } from "lyric-kit";
+import type { LyricData, LyricDisplayLine } from "@shared/types/lyrics";
 import type { Track } from "@shared/types/player";
 
 import {
@@ -11,6 +11,7 @@ import {
   parseLyric,
 } from "lyric-kit";
 import { applyLyricExclude } from "@/utils/lyric/lyricStripper";
+import { extractTTMLAgentNames } from "@/utils/lyric/ttmlAgents";
 import { useSettingsStore } from "@/stores/settings";
 
 /**
@@ -28,7 +29,7 @@ export const parseLyricForDisplay = ({
   source: NonNullable<LyricData>;
   input: LyricInput;
   track: Track | null;
-}): { lines: LyricLine[]; authors: string[]; hasWordTiming: boolean } => {
+}): { lines: LyricDisplayLine[]; authors: string[]; hasWordTiming: boolean } => {
   const settings = useSettingsStore();
   const result = parseLyric(
     {
@@ -49,12 +50,20 @@ export const parseLyricForDisplay = ({
   if (source.timeShiftMs) applyTimestampOffset(result.lines, source.timeShiftMs);
   const excluded = applyLyricExclude(result.lines, track);
   normalizeLyricLines(excluded);
-  const lines = clampLastLineEnd(excluded, track?.duration);
+  const displayLines: LyricDisplayLine[] = clampLastLineEnd(excluded, track?.duration);
+  const agents = result.metadata.agents;
+  const ttmlAgentNames =
+    source.format === "ttml" ? extractTTMLAgentNames(input.content) : undefined;
+  for (const line of displayLines) {
+    const agent = line.agentId ? agents?.[line.agentId] : undefined;
+    const name = agent?.name?.trim() || (line.agentId ? ttmlAgentNames?.[line.agentId] : undefined);
+    if (name) line.agentName = name;
+  }
   let hasWordTiming = false;
   const segmenter = settings.lyric.autoGenerateWordByWord
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
     : null;
-  for (const line of lines) {
+  for (const line of displayLines) {
     const timed =
       (line.words.length > 1 || ["ttml", "lys", "yrc", "qrc", "krc"].includes(source.format)) &&
       line.words.some((word) => word.endTime > word.startTime);
@@ -74,9 +83,9 @@ export const parseLyricForDisplay = ({
     }));
     hasWordTiming = true;
   }
-  applyLyricLanguages(lines);
+  applyLyricLanguages(displayLines);
   const authors = result.metadata.authors?.length
     ? result.metadata.authors
     : extractLyricAuthors(input.content, source.format);
-  return { lines, authors, hasWordTiming };
+  return { lines: displayLines, authors, hasWordTiming };
 };

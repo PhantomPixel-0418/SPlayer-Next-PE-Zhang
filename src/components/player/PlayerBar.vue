@@ -8,6 +8,8 @@ import { useTrackMenu } from "@/composables/useTrackMenu";
 import { useDownload } from "@/composables/useDownload";
 import { useProgressLyric } from "@/composables/useProgressLyric";
 import { useResponsiveLayout } from "@/composables/useResponsiveLayout";
+import { buildSongSections } from "@/utils/lyric/songSections";
+import type { SliderMarker } from "@/components/ui/sliderMarker";
 import * as player from "@/core/player";
 
 const status = useStatusStore();
@@ -24,6 +26,16 @@ const useCompactLayout = computed(
 );
 /** 是否显示进度条提示 */
 const showTooltip = computed(() => settings.player.showProgressTooltip);
+
+/** 播放条上的唱段刻度，悬浮显示阶段与演唱者 */
+const songMarkers = computed<SliderMarker[]>(() => {
+  if (duration.value <= 0) return [];
+  return buildSongSections(media.parsedLyric).map((section) => ({
+    value: section.time,
+    label: section.part,
+    description: section.agentName,
+  }));
+});
 
 const onSeekDragEnd = (value: number): void => {
   const snappedValue = snapToNearestLyric(value);
@@ -111,6 +123,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :thumb-size="10"
         :always-show-thumb="false"
         :show-popover="showTooltip"
+        :markers="songMarkers"
         @drag-end="onSeekDragEnd"
       >
         <template #popover="{ value }">{{ formatTooltip(value) }}</template>
@@ -133,6 +146,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :thumb-size="12"
         :always-show-thumb="false"
         :show-popover="showTooltip"
+        :markers="songMarkers"
         @drag-end="onSeekDragEnd"
       >
         <template #popover="{ value }">{{ formatTooltip(value) }}</template>

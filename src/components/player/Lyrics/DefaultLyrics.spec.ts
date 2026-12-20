@@ -103,4 +103,31 @@ describe("默认歌词引擎配置同步", () => {
       wrapper.unmount();
     }
   });
+
+  it("在演唱者与唱段变化时插入组合标签并按声部对齐", () => {
+    const wrapper = mount(DefaultLyrics, {
+      props: {
+        lyricLines: [
+          { ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" },
+          {
+            ...makeLine("朝焼け"),
+            agentId: "v2",
+            agentName: "Kei",
+            songPart: "Verse 1",
+            isDuet: true,
+          },
+        ],
+      },
+      global: lyricGlobals,
+    });
+    try {
+      const labels = wrapper.findAll(".lp-agent-label");
+      expect(labels.map((label) => label.text())).toEqual(["Mio · Verse 1", "Verse 1 · Kei"]);
+      expect(labels.every((label) => label.classes("lp-sub"))).toBe(true);
+      expect(labels[0].attributes("data-duet")).toBe("false");
+      expect(labels[1].attributes("data-duet")).toBe("true");
+    } finally {
+      wrapper.unmount();
+    }
+  });
 });

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { LyricLine } from "lyric-kit";
+import type { LyricDisplayLine } from "@shared/types/lyrics";
 
 import { useSettingsStore } from "@/stores/settings";
 
 const props = withDefaults(
   defineProps<{
     /** 歌词行数据数组 */
-    lyricLines: LyricLine[];
+    lyricLines: LyricDisplayLine[];
     /** 初始播放时间（毫秒） */
     initialTime?: number;
     /** 是否正在播放 */

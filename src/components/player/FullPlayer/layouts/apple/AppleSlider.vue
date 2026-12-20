@@ -7,6 +7,8 @@
  * 松手后由弹簧归位。
  */
 
+import type { SliderMarker } from "@/components/ui/sliderMarker";
+
 export interface AppleSliderProps {
   /** 当前值 */
   modelValue: number;
@@ -22,6 +24,8 @@ export interface AppleSliderProps {
   changeOnDrag?: boolean;
   /** 过渡光晕 */
   glow?: boolean;
+  /** 轨道吸附点，悬停显示唱段详情 */
+  markers?: SliderMarker[];
 }
 
 const props = withDefaults(defineProps<AppleSliderProps>(), {
@@ -31,6 +35,7 @@ const props = withDefaults(defineProps<AppleSliderProps>(), {
   active: true,
   changeOnDrag: false,
   glow: false,
+  markers: undefined,
 });
 
 const emit = defineEmits<{
@@ -51,6 +56,15 @@ const fillRef = ref<HTMLElement>();
 const hovering = ref(false);
 const dragging = ref(false);
 const expanded = computed(() => hovering.value || dragging.value);
+/** 当前悬停的吸附点 */
+const hoveredMarker = ref<SliderMarker | null>(null);
+
+/** 吸附点在轨道上的百分比位置 */
+const markerPercent = (value: number): number => {
+  const span = props.max - props.min;
+  if (span <= 0) return 0;
+  return Math.max(0, Math.min(100, ((value - props.min) / span) * 100));
+};
 
 /** 内部时间/值，拖拽和自走时以它为准 */
 let localValue = props.modelValue;
@@ -130,6 +144,11 @@ const valueFromClientX = (clientX: number): number => {
   return props.min + ratio * (props.max - props.min);
 };
 
+const onPointerLeave = (): void => {
+  hovering.value = false;
+  hoveredMarker.value = null;
+};
+
 const onPointerDown = (e: PointerEvent): void => {
   e.preventDefault();
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -196,7 +215,7 @@ onBeforeUnmount(() => {
     :aria-valuemax="max"
     :aria-valuenow="modelValue"
     @pointerenter="hovering = true"
-    @pointerleave="hovering = false"
+    @pointerleave="onPointerLeave"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -204,6 +223,33 @@ onBeforeUnmount(() => {
   >
     <div ref="trackRef" class="apple-slider-track" :class="{ 'is-expanded': expanded }">
       <div ref="fillRef" class="apple-slider-fill" />
+    </div>
+    <div
+      v-if="markers?.length"
+      class="apple-slider-markers"
+      :class="{ 'is-expanded': expanded }"
+      aria-hidden="true"
+    >
+      <span
+        v-for="(marker, index) in markers"
+        :key="`${marker.value}-${marker.label}-${index}`"
+        class="apple-slider-marker"
+        :style="{ left: `clamp(1px, ${markerPercent(marker.value)}%, calc(100% - 1px))` }"
+        @pointerenter.stop="hoveredMarker = marker"
+        @pointerleave.stop="hoveredMarker = null"
+      >
+        <span class="apple-slider-marker-tick" />
+      </span>
+    </div>
+    <div
+      v-if="hoveredMarker && expanded && !dragging"
+      class="apple-slider-marker-tip"
+      :style="{ left: `clamp(56px, ${markerPercent(hoveredMarker.value)}%, calc(100% - 56px))` }"
+    >
+      <span>{{ hoveredMarker.label }}</span>
+      <span v-if="hoveredMarker.description" class="apple-slider-marker-tip-description">
+        {{ hoveredMarker.description }}
+      </span>
     </div>
   </div>
 </template>
@@ -239,6 +285,84 @@ onBeforeUnmount(() => {
   background: rgb(var(--s-cover));
   transform: scaleX(0);
   transform-origin: left center;
+}
+
+.apple-slider-markers {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 24px;
+  translate: 0 -50%;
+  pointer-events: none;
+}
+
+.apple-slider-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  cursor: default;
+}
+
+.apple-slider-markers.is-expanded .apple-slider-marker {
+  pointer-events: auto;
+}
+
+.apple-slider-marker-tick {
+  width: 1.5px;
+  height: 7px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.78);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.22);
+  opacity: 0;
+  transform: scaleY(0);
+  transform-origin: center;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1.2, 0.36, 1),
+    opacity 0.18s ease,
+    height 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.apple-slider-markers.is-expanded .apple-slider-marker-tick {
+  opacity: 1;
+  transform: scaleY(1);
+  transition-delay: 0.04s;
+}
+
+.apple-slider-marker:hover .apple-slider-marker-tick {
+  height: 12px;
+  background: rgb(255 255 255 / 0.95);
+}
+
+.apple-slider-marker-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--s-outline-variant) / 0.3);
+  background: rgb(var(--s-surface-bright));
+  color: rgb(var(--s-on-surface));
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -50% 0;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+}
+
+.apple-slider-marker-tip-description {
+  color: rgb(var(--s-on-surface-variant));
 }
 
 .apple-slider.is-glowing .apple-slider-track {

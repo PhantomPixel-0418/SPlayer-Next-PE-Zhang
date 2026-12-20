@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { SliderMarker } from "./sliderMarker";
+
 export interface SSliderProps {
   /** 当前值 */
   modelValue?: number;
@@ -28,6 +30,8 @@ export interface SSliderProps {
   hideThumb?: boolean;
   /** 刻度标记：{ 值: 标签 } */
   marks?: Record<number, string>;
+  /** 轨道吸附点，悬停显示唱段详情 */
+  markers?: SliderMarker[];
   /** 垂直方向 */
   vertical?: boolean;
   /** 中心填充 */
@@ -53,6 +57,7 @@ const props = withDefaults(defineProps<SSliderProps>(), {
   hoverTrackHeight: undefined,
   hideThumb: false,
   marks: undefined,
+  markers: undefined,
   vertical: false,
   centerFill: false,
   cover: false,
@@ -112,6 +117,8 @@ const isHovering = ref(false);
 const isThumbHovering = ref(false);
 /** 拖拽过程中的临时值（松手前不同步给父组件） */
 const dragValue = ref(props.modelValue);
+/** 当前悬停的吸附点 */
+const hoveredMarker = ref<SliderMarker | null>(null);
 /** popover 为避免贴边溢出的水平修正量 */
 const popoverShift = ref(0);
 let popoverFrame = 0;
@@ -175,6 +182,18 @@ const hitboxSize = computed(() => `${Math.max(props.thumbSize, props.hoverTrackH
 
 /** 将值转换为轨道上的百分比位置 */
 const toPercent = (value: number): number => ((value - props.min) / (props.max - props.min)) * 100;
+
+/** 将吸附点值限制在轨道范围内 */
+const markerPercent = (value: number): number => {
+  const range = props.max - props.min;
+  if (range <= 0) return 0;
+  return Math.max(0, Math.min(100, ((value - props.min) / range) * 100));
+};
+
+/** 吸附点 hover 提示是否可见 */
+const markerTipVisible = computed(
+  () => !props.vertical && hoveredMarker.value !== null && !isDragging.value,
+);
 
 /** 点击刻度标记，将值设置到对应位置 */
 const onMarkClick = (value: number): void => {
@@ -329,6 +348,18 @@ const onPointerUp = (): void => {
           "
         />
       </div>
+      <div v-if="markers?.length" class="s-slider-markers absolute inset-0 z-10" aria-hidden="true">
+        <span
+          v-for="(marker, index) in markers"
+          :key="`${marker.value}-${marker.label}-${index}`"
+          class="s-slider-marker"
+          :style="{ left: `clamp(1px, ${markerPercent(marker.value)}%, calc(100% - 1px))` }"
+          @pointerenter="hoveredMarker = marker"
+          @pointerleave="hoveredMarker = null"
+        >
+          <span class="s-slider-marker-tick" />
+        </span>
+      </div>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
@@ -405,6 +436,26 @@ const onPointerUp = (): void => {
         @mouseenter="isThumbHovering = true"
         @mouseleave="isThumbHovering = false"
       />
+    </div>
+
+    <!-- 吸附点详情 -->
+    <div
+      v-if="markerTipVisible && hoveredMarker"
+      class="s-slider-marker-tip absolute bottom-full z-30 pointer-events-none"
+      :style="{
+        left: `clamp(56px, ${markerPercent(hoveredMarker.value)}%, calc(100% - 56px))`,
+        translate: '-50% 0',
+        marginBottom: '8px',
+      }"
+    >
+      <div
+        class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium shadow-lg whitespace-nowrap border border-solid bg-surface-bright text-on-surface border-outline-variant/30"
+      >
+        <span>{{ hoveredMarker.label }}</span>
+        <span v-if="hoveredMarker.description" class="text-on-surface-variant">
+          {{ hoveredMarker.description }}
+        </span>
+      </div>
     </div>
 
     <!-- 刻度标记（仅水平） -->
@@ -503,6 +554,51 @@ const onPointerUp = (): void => {
       animation: none;
     }
   }
+}
+
+.s-slider-markers {
+  pointer-events: none;
+}
+
+.s-slider-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.s-slider-marker-tick {
+  width: 1.5px;
+  height: 7px;
+  border-radius: 9999px;
+  background: rgb(var(--s-on-surface) / 0.38);
+  transition:
+    height 0.16s ease,
+    background-color 0.16s ease;
+
+  .s-slider--cover & {
+    background: rgb(255 255 255 / 0.78);
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.22);
+  }
+}
+
+.s-slider-marker:hover .s-slider-marker-tick {
+  height: 12px;
+  background: rgb(var(--s-on-surface) / 0.72);
+
+  .s-slider--cover & {
+    background: rgb(255 255 255 / 0.95);
+  }
+}
+
+.s-slider-marker-tip {
+  white-space: nowrap;
 }
 
 @keyframes s-slider-breathe {
