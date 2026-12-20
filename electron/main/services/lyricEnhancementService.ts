@@ -193,18 +193,25 @@ export const createLyricEnhancementService = (options: {
   };
 
   /**
-   * 等待模型并发槽位，队列满时拒绝，取消或超时后移出等待队列
+   * 等待模型并发槽位，队列满时拒绝，取消或超过总截止时间后移出等待队列
    * @param signal - 调用者取消信号
    * @param preview - 是否由识曲预览发起
+   * @param deadline - 本次增强等待槽位的总截止时间戳
    * @returns 槽位空出后的 Promise
    */
-  const waitForSlot = (signal: AbortSignal | undefined, preview: boolean): Promise<void> => {
+  const waitForSlot = (
+    signal: AbortSignal | undefined,
+    preview: boolean,
+    deadline: number,
+  ): Promise<void> => {
     signal?.throwIfAborted();
     const queue = preview ? previewQueue : playerQueue;
     const limit = preview ? MAX_PREVIEW_QUEUE : MAX_PLAYER_QUEUE;
     if (queue.length >= limit) {
       return Promise.reject(new Error(preview ? "too many preview requests" : "too many requests"));
     }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return Promise.reject(new Error("歌词增强排队超时"));
     return new Promise((resolve, reject) => {
       let settled = false;
       const remove = (): void => {
@@ -226,7 +233,7 @@ export const createLyricEnhancementService = (options: {
       const timer = setTimeout(() => {
         remove();
         waiter.reject(new Error("歌词增强排队超时"));
-      }, SLOT_WAIT_TIMEOUT_MS);
+      }, remainingMs);
       timer.unref?.();
       waiter.cleanup = () => {
         clearTimeout(timer);
@@ -550,6 +557,8 @@ Requirements:
     };
     let inflightKey = "";
     let waited = false;
+    // 多次唤醒后重新排队仍共用首次等待前确定的截止时间
+    const slotDeadline = Date.now() + SLOT_WAIT_TIMEOUT_MS;
     while (true) {
       signal?.throwIfAborted();
       if (waited) {
@@ -574,7 +583,7 @@ Requirements:
       }
       if (!totalFull && !previewFull) break;
       // 槽位暂时被占用时播放器与预览都等待下一次释放，避免预览占用挤掉播放器增强
-      await waitForSlot(signal, preview);
+      await waitForSlot(signal, preview, slotDeadline);
       waited = true;
     }
     const created: InflightEnhancement = {

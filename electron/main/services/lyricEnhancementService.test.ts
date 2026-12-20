@@ -1091,3 +1091,69 @@ test("预览加入播放器共享任务后，播放器取消时任务转为预�
     assert.equal(result.lines[0].translatedLyric, "hello");
   }
 });
+
+test("排队等待超时覆盖多次唤醒与重新入队", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lyric-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const model = {
+    protocol: "openai-compatible" as const,
+    baseUrl: "https://example.test/v1",
+    model: "test",
+    apiKey: "secret",
+  };
+  const pending: Array<(response: Response) => void> = [];
+  let modelReads = 0;
+  let releaseModelRead: (() => void) | null = null;
+  const service = createLyricEnhancementService({
+    cacheDir: dir,
+    getActiveAiModel: async () => {
+      modelReads++;
+      if (modelReads === 6) {
+        return await new Promise<typeof model>((resolve) => {
+          releaseModelRead = () => resolve(model);
+        });
+      }
+      return model;
+    },
+    fetch: () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  /** 等待条件满足，期间只让出微任务与事件循环且不依赖被模拟的定时器 */
+  const waitUntil = async (predicate: () => boolean): Promise<void> => {
+    for (let i = 0; i < 100 && !predicate(); i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  /** 以预览类别提交指定标识的翻译请求 */
+  const enhancePreview = (versionKey: string) =>
+    service.enhanceLyrics({ ...input(), versionKey }, undefined, { preview: true });
+  const previews = Array.from({ length: 4 }, (_, index) => enhancePreview(`active-${index}`));
+  await waitUntil(() => pending.length >= 4);
+  let queuedSettled = false;
+  const queued = enhancePreview("queued").then((result) => {
+    queuedSettled = true;
+    return result;
+  });
+  await waitUntil(() => modelReads >= 5);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(20_000);
+  pending[0]!(openai([{ id: 0, translation: "hello" }]));
+  await waitUntil(() => modelReads >= 6);
+  const blocker = enhancePreview("blocker");
+  await waitUntil(() => pending.length >= 5);
+  releaseModelRead!();
+  for (let i = 0; i < 10; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  t.mock.timers.tick(10_001);
+  for (let i = 0; i < 20 && !queuedSettled; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(queuedSettled, true);
+  assert.deepEqual((await queued).warnings, ["AI 歌词翻译失败"]);
+  for (const resolve of pending) resolve(openai([{ id: 0, translation: "hello" }]));
+  await Promise.all([...previews, blocker]);
+});

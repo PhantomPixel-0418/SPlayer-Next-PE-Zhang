@@ -404,7 +404,13 @@ export const resolveTTMLOverlay = async (
   const baselineLines = baseline ? parseMainLines(baseline.format, baseline.content) : [];
   // 无基准时无从比较，与平台搜索的处理保持一致
   if (baselineLines.length === 0) return usable(lyric) ? lyric : null;
-  return verifyCandidate(baselineLines, parseMainLines("ttml", searched.data), lyric, track);
+  const verified = await verifyCandidate(
+    baselineLines,
+    parseMainLines("ttml", searched.data),
+    lyric,
+    track,
+  );
+  return verified && usable(verified) ? verified : null;
 };
 
 /**

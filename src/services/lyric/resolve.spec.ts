@@ -654,6 +654,14 @@ describe("resolveTTMLOverlay 版本校验", () => {
     expect(result?.source).toMatchObject({ source: "online", format: "ttml" });
   });
 
+  it("有基准时搜索结果仍需通过内容过滤", async () => {
+    mockRequestTTMLSearch.mockResolvedValue({ ok: true, data: plainTTML() });
+
+    const result = await resolveTTMLOverlay(createTrack("song"), baseline, () => false);
+
+    expect(result).toBeNull();
+  });
+
   it("直取结果被内容过滤判为无效时跳过，命中后续平台的 TTML", async () => {
     mockRequestTTMLOverlay.mockImplementation(async (_track: Track, platform: string) =>
       platform === "netease"
