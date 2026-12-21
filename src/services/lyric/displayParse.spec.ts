@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Track } from "@shared/types/player";
 
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: () => ({
@@ -35,6 +36,84 @@ const TTML = `<?xml version="1.0" encoding="UTF-8"?>
   </body>
 </tt>`;
 
+const MULTI_NAME_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="ja">
+  <head>
+    <metadata>
+      <ttm:agent xml:id="v1" type="person">
+        <ttm:name type="full">Mio</ttm:name>
+        <ttm:name type="alias">Kei</ttm:name>
+      </ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s">
+      <p begin="0s" end="4s" ttm:agent="v1"><span begin="0s" end="1s">海</span></p>
+    </div>
+  </body>
+</tt>`;
+
+/** 同一行引用多个演唱者的 TTML */
+const MULTI_AGENT_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="ja">
+  <head>
+    <metadata>
+      <ttm:agent xml:id="v1" type="person"><ttm:name>Mio</ttm:name></ttm:agent>
+      <ttm:agent xml:id="v2" type="person"><ttm:name>Kei</ttm:name></ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s">
+      <p begin="0s" end="4s" ttm:agent="v1 v2"><span begin="0s" end="1s">海</span></p>
+    </div>
+  </body>
+</tt>`;
+
+/** 只有 v1000 合唱声部的 TTML */
+const CHORUS_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="ja">
+  <head>
+    <metadata>
+      <ttm:agent xml:id="v1000" type="group"/>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s" itunes:songPart="Chorus">
+      <p begin="0s" end="4s" ttm:agent="v1000"><span begin="0s" end="1s">海</span></p>
+    </div>
+  </body>
+</tt>`;
+
+/** v1000 之外还有具名 group 的 TTML */
+const NAMED_GROUP_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="ja">
+  <head>
+    <metadata>
+      <ttm:agent xml:id="v1000" type="group"/>
+      <ttm:agent xml:id="v1001" type="group"><ttm:name>Choir</ttm:name></ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="8s">
+      <p begin="0s" end="4s" ttm:agent="v1000"><span begin="0s" end="1s">海</span></p>
+      <p begin="4s" end="8s" ttm:agent="v1001"><span begin="4s" end="5s">風</span></p>
+    </div>
+  </body>
+</tt>`;
+
+/**
+ * 创建只包含展示管线所需字段的曲目
+ * @param artists - 歌手名称列表
+ * @returns 测试用曲目
+ */
+const makeTrack = (artists: string[]): Track => ({
+  id: "track",
+  source: "local",
+  title: "Song",
+  duration: 8000,
+  artists: artists.map((name) => ({ name })),
+});
+
 describe("歌词展示解析", () => {
   it("读取嵌套与直接文本的演唱者名称", () => {
     const result = parseLyricForDisplay({
@@ -45,5 +124,45 @@ describe("歌词展示解析", () => {
 
     expect(result.lines.map((line) => line.agentName)).toEqual(["Mio", "Kei", undefined]);
     expect(result.lines.map((line) => line.songPart)).toEqual(["Verse 1", "Verse 1", "Chorus"]);
+  });
+
+  it("组合同一演唱者的多个名称", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: MULTI_NAME_TTML },
+      track: null,
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual(["Mio & Kei"]);
+  });
+
+  it("组合同一行引用的多个演唱者", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: MULTI_AGENT_TTML },
+      track: null,
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual(["Mio & Kei"]);
+  });
+
+  it("只有 v1000 合唱时用全部歌手兜底", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: CHORUS_TTML },
+      track: makeTrack(["Mio", "Kei"]),
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual(["Mio & Kei"]);
+  });
+
+  it("存在其他 group 时不为无名合唱兜底", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: NAMED_GROUP_TTML },
+      track: makeTrack(["Mio", "Kei"]),
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual([undefined, "Choir"]);
   });
 });

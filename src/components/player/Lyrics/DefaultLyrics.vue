@@ -210,6 +210,13 @@ const syncLineLabels = (): void => {
       labelElement.dataset.duet = duet;
       changed = true;
     }
+    const lineAlign = getComputedStyle(lineElement).textAlign;
+    labelElement.style.textAlign =
+      lineAlign === "left" || lineAlign === "right" || lineAlign === "center"
+        ? lineAlign
+        : line.isDuet
+          ? "right"
+          : "left";
   }
   if (!changed) return;
   internals.measureLineHeights();

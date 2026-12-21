@@ -126,6 +126,8 @@ describe("默认歌词引擎配置同步", () => {
       expect(labels.every((label) => label.classes("lp-sub"))).toBe(true);
       expect(labels[0].attributes("data-duet")).toBe("false");
       expect(labels[1].attributes("data-duet")).toBe("true");
+      expect((labels[0].element as HTMLElement).style.textAlign).toBe("left");
+      expect((labels[1].element as HTMLElement).style.textAlign).toBe("right");
     } finally {
       wrapper.unmount();
     }

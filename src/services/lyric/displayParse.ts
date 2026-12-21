@@ -11,7 +11,8 @@ import {
   parseLyric,
 } from "lyric-kit";
 import { applyLyricExclude } from "@/utils/lyric/lyricStripper";
-import { extractTTMLAgentNames } from "@/utils/lyric/ttmlAgents";
+import { formatAgentNames } from "@/utils/lyric/agentNames";
+import { extractTTMLAgents, isChorusAgentId } from "@/utils/lyric/ttmlAgents";
 import { useSettingsStore } from "@/stores/settings";
 
 /**
@@ -51,12 +52,39 @@ export const parseLyricForDisplay = ({
   const excluded = applyLyricExclude(result.lines, track);
   normalizeLyricLines(excluded);
   const displayLines: LyricDisplayLine[] = clampLastLineEnd(excluded, track?.duration);
+  const usedAgentIds = new Set(
+    displayLines.flatMap((line) => line.agentId?.trim().split(/\s+/).filter(Boolean) ?? []),
+  );
   const agents = result.metadata.agents;
-  const ttmlAgentNames =
-    source.format === "ttml" ? extractTTMLAgentNames(input.content) : undefined;
+  const ttmlAgents = source.format === "ttml" ? extractTTMLAgents(input.content) : undefined;
+  const agentTypes = new Map<string, string>();
+  for (const [id, agent] of Object.entries(ttmlAgents ?? {})) {
+    if (agent.type) agentTypes.set(id, agent.type);
+  }
+  for (const [id, agent] of Object.entries(agents ?? {})) {
+    const type = agent.type?.toLowerCase();
+    if (type && !agentTypes.has(id)) agentTypes.set(id, type);
+  }
+  const hasOtherGroupAgent = Array.from(agentTypes).some(
+    ([id, type]) => type === "group" && !isChorusAgentId(id) && usedAgentIds.has(id),
+  );
+  // 仅在没有其他 group 声部时，未命名的 v1000/v2000 合唱才回退到歌曲全部歌手
+  const trackArtistNames = (track?.artists ?? []).map((artist) => artist.name).filter(Boolean);
+  const allArtistName = formatAgentNames(
+    trackArtistNames.length ? trackArtistNames : (result.metadata.artist ?? []),
+  );
   for (const line of displayLines) {
-    const agent = line.agentId ? agents?.[line.agentId] : undefined;
-    const name = agent?.name?.trim() || (line.agentId ? ttmlAgentNames?.[line.agentId] : undefined);
+    const agentIds = line.agentId?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const names = agentIds.flatMap((id) => {
+      const info = ttmlAgents?.[id];
+      if (info?.names.length) return info.names;
+      const agent = agents?.[id];
+      return agent?.name ? [agent.name] : [];
+    });
+    let name = formatAgentNames(names);
+    if (!name && !hasOtherGroupAgent && agentIds.some(isChorusAgentId)) {
+      name = allArtistName;
+    }
     if (name) line.agentName = name;
   }
   let hasWordTiming = false;

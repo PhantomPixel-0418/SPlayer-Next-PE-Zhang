@@ -5,7 +5,7 @@ export type { LyricLine };
 
 /** 展示层歌词行，补充解析后的演唱者信息与行上标签 */
 export type LyricDisplayLine = LyricLine & {
-  /** TTML 中解析出的演唱者名称，缺少名称时不写入 */
+  /** TTML 中解析出的演唱者名称，多个名称以逗号与 & 组合，缺少名称时不写入 */
   agentName?: string;
   /** 需要在行上方显示的演唱者与唱段组合标签，由展示层按变化点生成 */
   agentLabel?: string;

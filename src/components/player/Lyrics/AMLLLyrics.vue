@@ -175,14 +175,12 @@ const applyAgentLabels = (player = playerRef.value): void => {
     const labelElement = existing ?? document.createElement("div");
     if (!existing) {
       labelElement.className = AGENT_LABEL_CLASS;
-      // 文本对齐跟随歌词行实际显示位置，支持左、中、右
-      const lineAlign = getComputedStyle(group.mainLine.getElement()).textAlign;
-      labelElement.style.textAlign =
-        lineAlign === "start" ? "left" : lineAlign === "end" ? "right" : lineAlign;
       groupElement.prepend(labelElement);
     }
     if (labelElement.textContent !== text) labelElement.textContent = text;
     labelElement.dataset.duet = String(Boolean(line.isDuet));
+    // 分组在进入渲染范围前可能尚未挂载，不能依赖 getComputedStyle 判断对齐
+    labelElement.style.textAlign = line.isDuet ? "right" : "left";
   }
 };
 
