@@ -92,6 +92,8 @@ const props = withDefaults(
     showRomanization?: boolean;
     /** 是否显示逐词音译 @default true */
     showWordRomanization?: boolean;
+    /** 是否显示歌词行上的演唱者与唱段标签 @default true */
+    showAgentLabels?: boolean;
     /** 是否显示词内注音 @default false */
     showRuby?: boolean;
     /** 是否始终将背景行置于主行下方 @default false */
@@ -122,6 +124,7 @@ const props = withDefaults(
     showTranslation: true,
     showRomanization: true,
     showWordRomanization: true,
+    showAgentLabels: true,
     showRuby: DEFAULTS.showRuby,
     bgAlwaysBelow: DEFAULTS.bgAlwaysBelow,
     enableBalancedWrap: DEFAULTS.enableBalancedWrap,
@@ -140,7 +143,11 @@ interface Emits {
 const emit = defineEmits<Emits>();
 
 /** 带阶段/演唱者标签的展示歌词 */
-const labeledLyrics = computed(() => annotateAgentLabels(props.lyricLines));
+const labeledLyrics = computed(() =>
+  props.showAgentLabels
+    ? annotateAgentLabels(props.lyricLines)
+    : props.lyricLines.map((line) => ({ ...line, agentLabel: undefined })),
+);
 
 /** 标签注入需要访问的渲染器内部字段 */
 interface LyricRendererInternals {
@@ -256,7 +263,12 @@ const handleLineClick = (timeMs: number) => {
 
 onMounted(async () => {
   if (!containerRef.value) return;
-  const { lyricLines: _lyricLines, initialTime: _initialTime, ...config } = props;
+  const {
+    lyricLines: _lyricLines,
+    initialTime: _initialTime,
+    showAgentLabels: _showAgentLabels,
+    ...config
+  } = props;
   renderer = new LyricRenderer(containerRef.value, {
     ...config,
     springConfig: props.springConfig ?? {},
@@ -297,7 +309,7 @@ const updateLyrics = (): void => {
   }
 };
 
-watch(() => props.lyricLines, updateLyrics);
+watch(labeledLyrics, updateLyrics);
 
 watch(
   () => props.playing,

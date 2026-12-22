@@ -189,6 +189,8 @@ export const useSettingsStore = defineStore(
       hideExplicitTag: false,
       hideMvTag: false,
       showSubtitle: true,
+      hideLyricAgentLabels: false,
+      hideSongSectionMarkers: false,
     });
 
     /** 歌词 */

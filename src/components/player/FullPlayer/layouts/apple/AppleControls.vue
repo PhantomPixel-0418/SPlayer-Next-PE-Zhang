@@ -71,7 +71,7 @@ const onSeekDragEnd = (value: number): void => {
 
 /** 播放条上的唱段刻度，悬浮显示阶段与演唱者 */
 const songMarkers = computed<SliderMarker[]>(() => {
-  if (duration.value <= 0) return [];
+  if (settings.preset.hideSongSectionMarkers || duration.value <= 0) return [];
   return buildSongSections(media.parsedLyric).map((section) => ({
     value: section.time,
     label: section.part,

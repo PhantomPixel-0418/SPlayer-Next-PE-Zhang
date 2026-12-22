@@ -1046,6 +1046,14 @@
       "label": "显示副标题",
       "description": "歌曲列表中显示别名等副标题信息"
     },
+    "hideLyricAgentLabels": {
+      "label": "隐藏歌词演唱者与唱段标签",
+      "description": "歌词行上方不显示演唱者与唱段标注"
+    },
+    "hideSongSectionMarkers": {
+      "label": "隐藏进度条唱段刻度",
+      "description": "进度条上不显示歌曲阶段刻度与悬浮提示"
+    },
     "rememberLastTrack": {
       "label": "记忆播放进度",
       "description": "启动时恢复上次歌曲的播放进度"

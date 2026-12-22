@@ -17,6 +17,10 @@ vi.mock("@/stores/settings", async () => {
       springDamping: 15,
       springStiffness: 90,
     },
+    preset: {
+      hideLyricAgentLabels: false,
+      hideSongSectionMarkers: false,
+    },
   });
   return { useSettingsStore: () => settings };
 });
@@ -129,6 +133,35 @@ describe("默认歌词引擎配置同步", () => {
       expect((labels[0].element as HTMLElement).style.textAlign).toBe("left");
       expect((labels[1].element as HTMLElement).style.textAlign).toBe("right");
     } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("关闭歌词标签设置后移除行标签，重新开启后恢复", async () => {
+    const settings = useSettingsStore();
+    const wrapper = mount(Lyrics, {
+      props: {
+        lyricLines: [{ ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" }],
+      },
+      global: lyricGlobals,
+    });
+    try {
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label").map((label) => label.text())).toEqual([
+        "Mio · Verse 1",
+      ]);
+      settings.preset.hideLyricAgentLabels = true;
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label")).toHaveLength(0);
+      settings.preset.hideLyricAgentLabels = false;
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label").map((label) => label.text())).toEqual([
+        "Mio · Verse 1",
+      ]);
+    } finally {
+      settings.preset.hideLyricAgentLabels = false;
       wrapper.unmount();
     }
   });

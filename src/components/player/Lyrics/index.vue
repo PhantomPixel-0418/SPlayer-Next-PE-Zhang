@@ -79,6 +79,7 @@ defineExpose({
     :show-ruby="settings.lyric.showRuby"
     :show-romanization="settings.lyric.showRomanization"
     :show-word-romanization="settings.lyric.showWordRomanization"
+    :show-agent-labels="!settings.preset.hideLyricAgentLabels"
     :bg-always-below="settings.lyric.bgAlwaysBelow"
     :time-provider="props.timeProvider"
     @seek="emit('seek', $event)"
@@ -113,6 +114,7 @@ defineExpose({
     :show-ruby="settings.lyric.showRuby"
     :show-romanization="settings.lyric.showRomanization"
     :show-word-romanization="settings.lyric.showWordRomanization"
+    :show-agent-labels="!settings.preset.hideLyricAgentLabels"
     @seek="emit('seek', $event)"
     @ready="emit('ready')"
   >

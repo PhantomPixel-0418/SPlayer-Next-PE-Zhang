@@ -382,4 +382,8 @@ export interface PresetSettings {
   hideMvTag: boolean;
   /** 显示歌曲副标题（别名） */
   showSubtitle: boolean;
+  /** 隐藏歌词行上的演唱者与唱段标签 */
+  hideLyricAgentLabels: boolean;
+  /** 隐藏播放条上的唱段刻度 */
+  hideSongSectionMarkers: boolean;
 }

@@ -33,6 +33,8 @@ const props = withDefaults(
     showRomanization?: boolean;
     /** 是否显示逐词音译 */
     showWordRomanization?: boolean;
+    /** 是否显示歌词行上的演唱者与唱段标签 */
+    showAgentLabels?: boolean;
     /** 是否始终将背景行置于主行下方 */
     bgAlwaysBelow?: boolean;
     /** 挂载时的初始播放时间（毫秒） */
@@ -50,6 +52,7 @@ const props = withDefaults(
     showRuby: true,
     showRomanization: true,
     showWordRomanization: true,
+    showAgentLabels: true,
     bgAlwaysBelow: false,
     initialTime: 0,
   },
@@ -116,7 +119,11 @@ const processedLyrics = computed(() => {
     }
     return newLine;
   });
-  return annotateAgentLabels(lines);
+  const annotated = annotateAgentLabels(lines);
+  if (!props.showAgentLabels) {
+    for (const line of annotated) delete line.agentLabel;
+  }
+  return annotated;
 });
 
 // 行点击事件回调
