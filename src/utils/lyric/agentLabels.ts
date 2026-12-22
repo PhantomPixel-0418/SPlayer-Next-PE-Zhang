@@ -6,8 +6,7 @@ const LABEL_SEPARATOR = " · ";
 /**
  * 按行对齐方向组合演唱者与唱段
  *
- * 左对齐行把演唱者放在外侧，右对齐对唱行把唱段放在外侧，
- * 与标签贴边显示的方向一致
+ * 演唱者始终放在贴边外侧：左对齐行演唱者在左，右对齐对唱行演唱者在右
  * @param line - 当前歌词行
  * @param agentName - 演唱者名称
  * @param part - 唱段名称
@@ -21,6 +20,7 @@ const composeLabel = (line: LyricDisplayLine, agentName: string, part: string): 
  *
  * 演唱者按身份变化、唱段按名称变化生成标签；
  * 无名演唱者也会占用身份，保证具名演唱者再次出现时重新标注；
+ * 不同声部身份显示同名时抑制连续重复标签；
  * 没有演唱者与唱段信息的行不推进状态，避免器乐行打断标签
  * @param lines - 按显示顺序排列的歌词行
  * @returns 与输入等长的标签数组，未变化的行为 undefined
@@ -29,6 +29,7 @@ export const buildAgentLabels = (lines: readonly LyricDisplayLine[]): Array<stri
   const labels: Array<string | undefined> = new Array(lines.length).fill(undefined);
   let previousAgentKey = "";
   let previousPart = "";
+  let previousShownLabel = "";
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     if (!line || line.isBG) continue;
@@ -41,9 +42,14 @@ export const buildAgentLabels = (lines: readonly LyricDisplayLine[]): Array<stri
     const partChanged = Boolean(part) && part !== previousPart;
     if (agentKey) previousAgentKey = agentKey;
     if (part) previousPart = part;
-    if (!(agentChanged && agentName) && !partChanged) continue;
+    if (!(agentChanged && agentName) && !partChanged) {
+      if (agentChanged) previousShownLabel = "";
+      continue;
+    }
     const label = composeLabel(line, agentName, part);
-    if (label) labels[index] = label;
+    if (!label || label === previousShownLabel) continue;
+    labels[index] = label;
+    previousShownLabel = label;
   }
   return labels;
 };

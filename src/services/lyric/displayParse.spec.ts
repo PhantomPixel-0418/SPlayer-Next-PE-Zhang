@@ -101,6 +101,39 @@ const NAMED_GROUP_TTML = `<?xml version="1.0" encoding="UTF-8"?>
   </body>
 </tt>`;
 
+/** 根元素缺少 xmlns:amll 声明但使用了 amll:meta 的 TTML */
+const MISSING_NAMESPACE_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="en">
+  <head>
+    <metadata>
+      <amll:meta key="musicName" value="Song"/>
+      <ttm:agent xml:id="v1" type="person"><ttm:name>Mio</ttm:name></ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s" itunes:songPart="Verse 1">
+      <p begin="0s" end="4s" ttm:agent="v1"><span begin="0s" end="1s">Hello</span></p>
+    </div>
+  </body>
+</tt>`;
+
+/** 多个本地化歌手别名且使用无名合唱声部的 TTML */
+const LOCALIZED_ARTIST_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:amll="http://www.example.com/ns/amll" xml:lang="en">
+  <head>
+    <metadata>
+      <amll:meta key="artists" value="Taylor Swift"/>
+      <amll:meta key="artists" value="泰勒·斯威夫特"/>
+      <ttm:agent xml:id="v1000" type="group"/>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s" itunes:songPart="Chorus">
+      <p begin="0s" end="4s" ttm:agent="v1000"><span begin="0s" end="1s">Hello</span></p>
+    </div>
+  </body>
+</tt>`;
+
 /**
  * 创建只包含展示管线所需字段的曲目
  * @param artists - 歌手名称列表
@@ -164,5 +197,27 @@ describe("歌词展示解析", () => {
     });
 
     expect(result.lines.map((line) => line.agentName)).toEqual([undefined, "Choir"]);
+  });
+
+  it("缺少 amll 命名空间声明时仍能解析歌词与标签", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: MISSING_NAMESPACE_TTML },
+      track: null,
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual(["Mio"]);
+    expect(result.lines.map((line) => line.songPart)).toEqual(["Verse 1"]);
+    expect(result.lines[0].words.map((word) => word.word).join("")).toBe("Hello");
+  });
+
+  it("未传入曲目时合唱只取首个歌手名称", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: LOCALIZED_ARTIST_TTML },
+      track: null,
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual(["Taylor Swift"]);
   });
 });

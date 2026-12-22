@@ -81,6 +81,24 @@ describe("歌词演唱者与唱段标签", () => {
     expect(labels).toEqual(["A · Verse 1", undefined, undefined, "B · Verse 1"]);
   });
 
+  it("不同声部身份显示同名时不重复标注", () => {
+    const labels = buildAgentLabels([
+      makeLine({ agentId: "v1", agentName: "Jony J", songPart: "Verse 1" }),
+      makeLine({ agentId: "v1000", agentName: "Jony J", songPart: "Verse 1" }),
+      makeLine({ agentId: "v1", agentName: "Jony J", songPart: "Verse 1" }),
+      makeLine({ agentId: "v2", songPart: "Verse 1" }),
+      makeLine({ agentId: "v1", agentName: "Jony J", songPart: "Verse 1" }),
+    ]);
+
+    expect(labels).toEqual([
+      "Jony J · Verse 1",
+      undefined,
+      undefined,
+      undefined,
+      "Jony J · Verse 1",
+    ]);
+  });
+
   it("标注时清除旧标签并保留无标签行的引用", () => {
     const first = makeLine({ songPart: "Verse 1", agentName: "A" });
     const second = makeLine({ songPart: "Verse 1", agentName: "A" });

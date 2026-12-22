@@ -13,6 +13,7 @@ import {
 import { applyLyricExclude } from "@/utils/lyric/lyricStripper";
 import { formatAgentNames } from "@/utils/lyric/agentNames";
 import { extractTTMLAgents, isChorusAgentId } from "@/utils/lyric/ttmlAgents";
+import { normalizeTTMLNamespaces } from "@/utils/lyric/ttmlNamespace";
 import { useSettingsStore } from "@/stores/settings";
 
 /**
@@ -32,9 +33,10 @@ export const parseLyricForDisplay = ({
   track: Track | null;
 }): { lines: LyricDisplayLine[]; authors: string[]; hasWordTiming: boolean } => {
   const settings = useSettingsStore();
+  const content = source.format === "ttml" ? normalizeTTMLNamespaces(input.content) : input.content;
   const result = parseLyric(
     {
-      content: input.content,
+      content,
       format: source.format,
       translation: input.translation,
       translationFormat: input.translationFormat,
@@ -56,7 +58,7 @@ export const parseLyricForDisplay = ({
     displayLines.flatMap((line) => line.agentId?.trim().split(/\s+/).filter(Boolean) ?? []),
   );
   const agents = result.metadata.agents;
-  const ttmlAgents = source.format === "ttml" ? extractTTMLAgents(input.content) : undefined;
+  const ttmlAgents = source.format === "ttml" ? extractTTMLAgents(content) : undefined;
   const agentTypes = new Map<string, string>();
   for (const [id, agent] of Object.entries(ttmlAgents ?? {})) {
     if (agent.type) agentTypes.set(id, agent.type);
@@ -70,9 +72,12 @@ export const parseLyricForDisplay = ({
   );
   // 仅在没有其他 group 声部时，未命名的 v1000/v2000 合唱才回退到歌曲全部歌手
   const trackArtistNames = (track?.artists ?? []).map((artist) => artist.name).filter(Boolean);
-  const allArtistName = formatAgentNames(
-    trackArtistNames.length ? trackArtistNames : (result.metadata.artist ?? []),
-  );
+  // 未传入曲目时只取首个歌手，避免把 amll:meta 中的多语言别名拼成多位歌手
+  const fallbackArtistName =
+    (result.metadata.artist ?? []).map((name) => name.trim()).find(Boolean) ?? "";
+  const allArtistName = trackArtistNames.length
+    ? formatAgentNames(trackArtistNames)
+    : fallbackArtistName;
   for (const line of displayLines) {
     const agentIds = line.agentId?.trim().split(/\s+/).filter(Boolean) ?? [];
     const names = agentIds.flatMap((id) => {
@@ -114,6 +119,6 @@ export const parseLyricForDisplay = ({
   applyLyricLanguages(displayLines);
   const authors = result.metadata.authors?.length
     ? result.metadata.authors
-    : extractLyricAuthors(input.content, source.format);
+    : extractLyricAuthors(content, source.format);
   return { lines: displayLines, authors, hasWordTiming };
 };
