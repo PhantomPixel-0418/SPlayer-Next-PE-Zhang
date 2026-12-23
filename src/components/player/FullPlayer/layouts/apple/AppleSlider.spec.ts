@@ -28,8 +28,11 @@ describe("苹果风格进度条唱段刻度", () => {
 
     await wrapper.trigger("pointerenter");
     await wrapper.get(".apple-slider-marker").trigger("pointerenter");
-    expect(wrapper.get(".apple-slider-marker-tip").text()).toContain("Verse 1");
-    expect(wrapper.get(".apple-slider-marker-tip").text()).toContain("A");
+    const tip = wrapper.get(".apple-slider-marker-tip");
+    expect(tip.text()).toContain("Verse 1");
+    expect(tip.text()).toContain("A");
+    expect(tip.find(".apple-slider-marker-tip-label").exists()).toBe(true);
+    expect(tip.find(".apple-slider-marker-tip-description").exists()).toBe(true);
 
     await wrapper.trigger("pointerleave");
     expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(false);

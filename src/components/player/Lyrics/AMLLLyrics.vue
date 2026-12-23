@@ -440,14 +440,17 @@ defineExpose({
 }
 
 :deep(.splayer-lyric-agent-label) {
+  box-sizing: border-box;
+  flex: none;
   align-self: stretch;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
-  overflow: hidden;
-  font-size: var(--lp-sub-font-size, max(0.5em, 10px));
+  overflow-wrap: anywhere;
+  font-size: 0.65em;
   line-height: 1.5em;
   opacity: 0.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
   pointer-events: none;
 }
 

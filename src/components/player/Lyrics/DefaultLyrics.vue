@@ -442,9 +442,11 @@ watch(
 
 <style scoped>
 :deep(.lp-agent-label) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  box-sizing: border-box;
+  width: 100%;
+  font-size: 0.65em;
+  overflow-wrap: anywhere;
+  white-space: normal;
   pointer-events: none;
 }
 </style>

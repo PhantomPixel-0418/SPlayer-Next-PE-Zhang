@@ -333,7 +333,7 @@ onBeforeUnmount(() => {
         translate: `calc(-50% + ${markerTipShift}px) 0`,
       }"
     >
-      <span>{{ hoveredMarker.label }}</span>
+      <span class="apple-slider-marker-tip-label">{{ hoveredMarker.label }}</span>
       <span v-if="hoveredMarker.description" class="apple-slider-marker-tip-description">
         {{ hoveredMarker.description }}
       </span>
@@ -431,9 +431,12 @@ onBeforeUnmount(() => {
   position: absolute;
   bottom: calc(100% + 8px);
   z-index: 10;
+  box-sizing: border-box;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
   padding: 4px 8px;
   border-radius: 8px;
   border: 1px solid rgb(var(--s-outline-variant) / 0.3);
@@ -443,13 +446,18 @@ onBeforeUnmount(() => {
   font-weight: 500;
   white-space: normal;
   overflow-wrap: anywhere;
-  max-width: min(360px, calc(100vw - 16px));
   pointer-events: none;
   translate: -50% 0;
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
 }
 
+.apple-slider-marker-tip-label {
+  flex: none;
+  white-space: nowrap;
+}
+
 .apple-slider-marker-tip-description {
+  min-width: 0;
   color: rgb(var(--s-on-surface-variant));
 }
 

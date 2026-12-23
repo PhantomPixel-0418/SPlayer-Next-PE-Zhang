@@ -506,15 +506,16 @@ const onPointerUp = (): void => {
         left: `clamp(0%, ${markerPercent(hoveredMarker.value)}%, 100%)`,
         translate: `calc(-50% + ${markerTipShift}px) 0`,
         marginBottom: '8px',
+        width: 'max-content',
+        maxWidth: 'min(360px, calc(100vw - 16px))',
       }"
     >
       <div
         ref="markerTipRef"
-        class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium shadow-lg whitespace-normal break-words border border-solid bg-surface-bright text-on-surface border-outline-variant/30"
-        :style="{ maxWidth: 'min(360px, calc(100vw - 16px))' }"
+        class="flex items-baseline gap-1.5 rounded-lg px-2 py-1 text-xs font-medium shadow-lg whitespace-normal [overflow-wrap:anywhere] border border-solid bg-surface-bright text-on-surface border-outline-variant/30"
       >
-        <span>{{ hoveredMarker.label }}</span>
-        <span v-if="hoveredMarker.description" class="text-on-surface-variant">
+        <span class="shrink-0 whitespace-nowrap">{{ hoveredMarker.label }}</span>
+        <span v-if="hoveredMarker.description" class="min-w-0 text-on-surface-variant">
           {{ hoveredMarker.description }}
         </span>
       </div>
