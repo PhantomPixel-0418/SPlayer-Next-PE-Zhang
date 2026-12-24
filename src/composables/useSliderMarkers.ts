@@ -45,14 +45,20 @@ export const useSliderMarkers = (options: UseSliderMarkersOptions) => {
   /** 当前键盘聚焦吸附点的身份键，失去悬停时回退展示 */
   const focusedMarkerKey = ref<string | null>(null);
 
+  /**
+   * 按身份键在当前列表中查找吸附点
+   * @param key - 吸附点身份键
+   * @returns 匹配的吸附点，列表重建或已移除时返回 null
+   */
+  const findMarkerByKey = (key: string | null): SliderMarker | null =>
+    key === null
+      ? null
+      : (options.markers()?.find((marker, index) => markerKey(marker, index) === key) ?? null);
+
   /** 当前激活的吸附点（优先悬停，其次键盘焦点），始终从最新 markers 派生 */
-  const hoveredMarker = computed(() => {
-    const activeKey = hoveredMarkerKey.value ?? focusedMarkerKey.value;
-    if (activeKey === null) return null;
-    return (
-      options.markers()?.find((marker, index) => markerKey(marker, index) === activeKey) ?? null
-    );
-  });
+  const hoveredMarker = computed(
+    () => findMarkerByKey(hoveredMarkerKey.value) ?? findMarkerByKey(focusedMarkerKey.value),
+  );
 
   /**
    * 记录悬停吸附点，通过身份键关联最新列表

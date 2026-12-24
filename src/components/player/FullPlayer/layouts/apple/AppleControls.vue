@@ -64,8 +64,14 @@ const quality = computed(() => media.detail?.quality ?? displayTrack.value?.qual
 
 const volumePosition = computed(() => volumeGainToPosition(status.volume));
 
+/** 拖拽结束后吸附歌词并跳转 */
 const onSeekDragEnd = (value: number): void => {
   player.seek(snapToNearestLyric(value));
+};
+
+/** 键盘激活唱段刻度时精确跳转，跳过歌词吸附 */
+const onMarkerSelect = (value: number): void => {
+  player.seek(value);
 };
 
 const songMarkers = useSongMarkers();
@@ -202,6 +208,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :glow="status.transitioning"
         :markers="songMarkers"
         @change="onSeekDragEnd"
+        @marker-select="onMarkerSelect"
       />
       <div
         class="mt-1.5 h-[1.5em] grid grid-cols-[1fr_auto_1fr] items-center text-[max(1.5vh,13px)] font-medium tabular-nums"

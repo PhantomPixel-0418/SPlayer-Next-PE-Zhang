@@ -28,9 +28,15 @@ const showTooltip = computed(() => settings.player.showProgressTooltip);
 
 const songMarkers = useSongMarkers();
 
+/** 拖拽结束后吸附歌词并跳转 */
 const onSeekDragEnd = (value: number): void => {
   const snappedValue = snapToNearestLyric(value);
   player.seek(snappedValue);
+};
+
+/** 键盘激活唱段刻度时精确跳转，跳过歌词吸附 */
+const onMarkerSelect = (value: number): void => {
+  player.seek(value);
 };
 
 /** 添加到歌单 */
@@ -116,6 +122,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :show-popover="showTooltip"
         :markers="songMarkers"
         @drag-end="onSeekDragEnd"
+        @marker-select="onMarkerSelect"
       >
         <template #popover="{ value }">{{ formatTooltip(value) }}</template>
       </SSlider>
@@ -139,6 +146,7 @@ const { items: menuItems, handleSelect: onMenuSelect } = useTrackMenu(toRef(medi
         :show-popover="showTooltip"
         :markers="songMarkers"
         @drag-end="onSeekDragEnd"
+        @marker-select="onMarkerSelect"
       >
         <template #popover="{ value }">{{ formatTooltip(value) }}</template>
       </SSlider>

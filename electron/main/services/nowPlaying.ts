@@ -152,9 +152,11 @@ let currentOffsetKey = "";
  * @param source - 当前歌词源
  */
 export const update = (track: Track | null, lyric: LyricLine[], source: LyricData): void => {
+  // 先完成公开快照转换，转换失败时保持上一份完整状态且不广播变更
+  const nextLyric = lyric.map(toPublicLine);
   const trackChanged = (currentTrack?.id ?? null) !== (track?.id ?? null);
   currentTrack = track;
-  currentLyric = lyric.map(toPublicLine);
+  currentLyric = nextLyric;
   currentSource = source;
   if (pendingTransition && pendingTransition.trackId === track?.id) {
     const { anchor } = pendingTransition;

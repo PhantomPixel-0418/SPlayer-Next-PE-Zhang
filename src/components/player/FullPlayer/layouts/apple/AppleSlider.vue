@@ -43,6 +43,8 @@ const props = withDefaults(defineProps<AppleSliderProps>(), {
 const emit = defineEmits<{
   /** 值变化：拖拽中（changeOnDrag）或松手时派发 */
   change: [value: number];
+  /** 键盘精确激活吸附点，父组件应直接跳转而不做歌词吸附 */
+  markerSelect: [value: number];
 }>();
 
 /** 回弹最大位移（px），与 AMLL 一致 */
@@ -183,15 +185,16 @@ const onFocusOut = (event: FocusEvent): void => {
 };
 
 /**
- * 键盘激活吸附点时跳转到对应进度
+ * 键盘激活吸附点时按精确值跳转，绕过普通拖拽的歌词吸附
  * @param marker - 目标吸附点
  * @param event - 点击事件，仅处理键盘触发的无指针点击
  */
 const onMarkerActivate = (marker: SliderMarker, event: MouseEvent): void => {
   if (event.detail !== 0) return;
-  localValue = marker.value;
-  applyProgress(localValue);
-  emit("change", marker.value);
+  const value = Math.max(props.min, Math.min(props.max, marker.value));
+  localValue = value;
+  applyProgress(value);
+  emit("markerSelect", value);
 };
 
 const onPointerDown = (e: PointerEvent): void => {

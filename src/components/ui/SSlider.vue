@@ -75,6 +75,8 @@ const emit = defineEmits<{
   dragStart: [value: number];
   /** 拖拽结束 */
   dragEnd: [value: number];
+  /** 键盘精确激活吸附点，父组件应直接跳转而不做歌词吸附 */
+  markerSelect: [value: number];
 }>();
 
 const slots = defineSlots<{
@@ -193,16 +195,16 @@ const onMarkClick = (value: number): void => {
 };
 
 /**
- * 键盘激活吸附点时按拖拽结束语义提交取值
+ * 键盘激活吸附点时按精确值提交，绕过普通拖拽的歌词吸附
  * @param marker - 目标吸附点
  * @param event - 点击事件，仅处理键盘触发的无指针点击
  */
 const onMarkerActivate = (marker: SliderMarker, event: MouseEvent): void => {
   if (event.detail !== 0 || props.disabled) return;
-  dragValue.value = marker.value;
-  emit("change", marker.value);
-  emit("update:modelValue", marker.value);
-  emit("dragEnd", marker.value);
+  const value = Math.max(props.min, Math.min(props.max, marker.value));
+  dragValue.value = value;
+  emit("update:modelValue", value);
+  emit("markerSelect", value);
 };
 
 /** popover 是否可见（拖拽点 hover 或拖拽中） */

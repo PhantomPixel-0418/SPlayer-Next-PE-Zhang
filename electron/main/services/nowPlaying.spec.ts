@@ -167,4 +167,32 @@ describe("交接后的歌词窗口锚点", () => {
     expect(payload.lyric?.[0]).not.toHaveProperty("agentLabel");
     off();
   });
+
+  it("歌词快照转换失败时保留上一份完整状态且不广播", async () => {
+    const service = await import("./nowPlaying");
+    const trackListener = vi.fn();
+    const lyricListener = vi.fn();
+    const offTrack = service.onTrackChange(trackListener);
+    const offLyric = service.onLyricChange(lyricListener);
+    const previousTrack = { id: "stable" } as Track;
+    const previousSource: NonNullable<LyricData> = {
+      source: "online",
+      format: "ttml",
+      platform: "netease",
+    };
+    service.update(previousTrack, [], previousSource);
+    trackListener.mockClear();
+    lyricListener.mockClear();
+
+    const brokenLine = { words: null } as unknown as LyricLine;
+    expect(() => service.update({ id: "next" } as Track, [brokenLine], null)).toThrow(TypeError);
+    const snapshot = service.snapshot();
+    expect(snapshot.track).toBe(previousTrack);
+    expect(snapshot.lyric).toEqual([]);
+    expect(snapshot.source).toBe(previousSource);
+    expect(trackListener).not.toHaveBeenCalled();
+    expect(lyricListener).not.toHaveBeenCalled();
+    offTrack();
+    offLyric();
+  });
 });

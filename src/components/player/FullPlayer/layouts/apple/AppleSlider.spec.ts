@@ -69,7 +69,33 @@ describe("苹果风格进度条唱段刻度", () => {
       await nextTick();
       marker.element.click();
       await nextTick();
-      expect(wrapper.emitted("change")?.[0]).toEqual([25]);
+      expect(wrapper.emitted("change")).toBeUndefined();
+      expect(wrapper.emitted("markerSelect")?.[0]).toEqual([25]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("键盘激活时将吸附点值限制在滑块范围内", async () => {
+    const wrapper = mount(AppleSlider, {
+      props: {
+        modelValue: 0,
+        min: 10,
+        max: 100,
+        markers: [
+          { value: -50, label: "Intro" },
+          { value: 200, label: "Outro" },
+        ],
+      },
+      attachTo: document.body,
+    });
+    try {
+      const markerElements = wrapper.findAll(".apple-slider-marker");
+      (markerElements[0].element as HTMLButtonElement).click();
+      (markerElements[1].element as HTMLButtonElement).click();
+      await nextTick();
+      expect(wrapper.emitted("markerSelect")).toEqual([[10], [100]]);
+      expect(wrapper.emitted("change")).toBeUndefined();
     } finally {
       wrapper.unmount();
     }

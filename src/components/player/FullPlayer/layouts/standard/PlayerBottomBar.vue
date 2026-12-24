@@ -49,8 +49,14 @@ const onDownloadSelect = (key: string): void => {
   void enqueueDownload(displayTrack.value, key ? { quality: key as QualityLevel } : {});
 };
 
+/** 拖拽结束后吸附歌词并跳转 */
 const onSeekDragEnd = (value: number): void => {
   player.seek(snapToNearestLyric(value));
+};
+
+/** 键盘激活唱段刻度时精确跳转，跳过歌词吸附 */
+const onMarkerSelect = (value: number): void => {
+  player.seek(value);
 };
 
 const {
@@ -216,6 +222,7 @@ const showComments = (): void => {
           cover
           class="flex-1"
           @drag-end="onSeekDragEnd"
+          @marker-select="onMarkerSelect"
         />
         <span
           class="text-xs text-cover/50 tabular-nums min-w-9 text-center cursor-pointer px-1.5 py-0.5 rounded-md transition-colors hover:bg-cover/10"
