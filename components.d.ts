@@ -341,6 +341,7 @@ declare module 'vue' {
     SImg: typeof import('./src/components/ui/SImg.vue')['default']
     SInput: typeof import('./src/components/ui/SInput.vue')['default']
     SkipKeywordsConfig: typeof import('./src/components/settings/custom/SkipKeywordsConfig.vue')['default']
+    SliderMarkerTip: typeof import('./src/components/ui/SliderMarkerTip.vue')['default']
     SLoading: typeof import('./src/components/ui/SLoading.vue')['default']
     SLogo: typeof import('./src/components/ui/SLogo.vue')['default']
     SMarquee: typeof import('./src/components/ui/SMarquee.vue')['default']

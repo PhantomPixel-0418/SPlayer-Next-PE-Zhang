@@ -1,3 +1,5 @@
+import { uniqueAgentNames } from "./agentNames";
+
 /** TTML 演唱者信息 */
 export interface TTMLAgentInfo {
   /** 名称可能由多个 `<ttm:name>` 组成 */
@@ -13,7 +15,26 @@ export interface TTMLAgentInfo {
  */
 export const isChorusAgentId = (id: string): boolean => /^v[1-9]0{3,}$/i.test(id);
 
-/** 创建无原型表，避免 `__proto__` 等 id 与 Object 原型成员冲突 */
+/**
+ * 归一化 TTML 实体类型
+ * @param type - TTML 实体类型
+ * @returns 小写类型，空值返回 undefined
+ */
+const normalizeAgentType = (type: string | undefined): string | undefined =>
+  type?.trim().toLowerCase() || undefined;
+
+/**
+ * 判断 TTML 实体类型是否为合唱组合
+ * @param type - TTML 实体类型
+ * @returns 归一化后为 group 时返回 true
+ */
+export const isGroupAgentType = (type: string | undefined): boolean =>
+  normalizeAgentType(type) === "group";
+
+/**
+ * 创建无原型表，避免 `__proto__` 等 id 与 Object 原型成员冲突
+ * @returns 无原型映射表
+ */
 const createAgentMap = (): Record<string, TTMLAgentInfo> =>
   Object.create(null) as Record<string, TTMLAgentInfo>;
 
@@ -52,10 +73,11 @@ export const extractTTMLAgents = (content: string): Record<string, TTMLAgentInfo
       getAttributeByLocalName(agent, "id");
     if (!id) continue;
 
-    const names = Array.from(agent.getElementsByTagName("*"))
-      .filter((node) => node.localName === "name" || node.tagName.endsWith(":name"))
-      .map((node) => node.textContent?.trim() || "")
-      .filter((name, index, all) => Boolean(name) && all.indexOf(name) === index);
+    const names = uniqueAgentNames(
+      Array.from(agent.getElementsByTagName("*"))
+        .filter((node) => node.localName === "name" || node.tagName.endsWith(":name"))
+        .map((node) => node.textContent || ""),
+    );
 
     const directText = Array.from(agent.childNodes)
       .filter((node) => node.nodeType === 3)
@@ -66,7 +88,7 @@ export const extractTTMLAgents = (content: string): Record<string, TTMLAgentInfo
 
     agents[id] = {
       names,
-      type: getAttributeByLocalName(agent, "type").toLowerCase() || undefined,
+      type: normalizeAgentType(getAttributeByLocalName(agent, "type")),
     };
   }
   return agents;

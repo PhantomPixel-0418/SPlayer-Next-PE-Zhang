@@ -7,8 +7,9 @@
  * 松手后由弹簧归位。
  */
 
-import { computeHorizontalShift, computeMarkerCenter } from "@/components/ui/floating";
+import { useSliderMarkers } from "@/composables/useSliderMarkers";
 import type { SliderMarker } from "@/components/ui/sliderMarker";
+import SliderMarkerTip from "@/components/ui/SliderMarkerTip.vue";
 
 export interface AppleSliderProps {
   /** 当前值 */
@@ -57,88 +58,27 @@ const fillRef = ref<HTMLElement>();
 const hovering = ref(false);
 const dragging = ref(false);
 const expanded = computed(() => hovering.value || dragging.value);
-/** 生成吸附点身份键，标记数组更新但位置不变时保留悬停 */
-const markerKey = (marker: SliderMarker, index: number): string =>
-  `${index}:${marker.value}:${marker.label}`;
-/** 当前悬停吸附点的身份键 */
-const hoveredMarkerKey = ref<string | null>(null);
-/** 当前悬停的吸附点，始终从最新 markers 派生 */
-const hoveredMarker = computed(() => {
-  if (hoveredMarkerKey.value === null) return null;
-  return (
-    props.markers?.find((marker, index) => markerKey(marker, index) === hoveredMarkerKey.value) ??
-    null
-  );
+
+/** 吸附点提示组件引用 */
+const markerTipRef = ref<InstanceType<typeof SliderMarkerTip>>();
+const {
+  hoveredMarker,
+  setHoveredMarker,
+  clearHoveredMarker,
+  markerKey,
+  markerPercent,
+  markerLeft,
+  markerTipVisible,
+  markerTipShift,
+} = useSliderMarkers({
+  markers: () => props.markers,
+  min: () => props.min,
+  max: () => props.max,
+  trackRef,
+  anchorRef: rootRef,
+  tipRef: () => markerTipRef.value?.getElement(),
+  tipEnabled: () => expanded.value && !dragging.value,
 });
-/** 记录吸附点悬停 */
-const setHoveredMarker = (marker: SliderMarker, index: number): void => {
-  hoveredMarkerKey.value = markerKey(marker, index);
-};
-/** 清除吸附点悬停 */
-const clearHoveredMarker = (): void => {
-  hoveredMarkerKey.value = null;
-};
-/** 吸附点提示内容 DOM 引用 */
-const markerTipRef = ref<HTMLElement>();
-/** 吸附点提示为避免贴边溢出的水平修正量 */
-const markerTipShift = ref(0);
-let markerTipFrame = 0;
-
-/** 更新吸附点提示的边缘避让偏移 */
-const updateMarkerTipShift = (): void => {
-  if (!expanded.value || dragging.value || !hoveredMarker.value) {
-    markerTipShift.value = 0;
-    return;
-  }
-
-  if (markerTipFrame) cancelAnimationFrame(markerTipFrame);
-  markerTipFrame = requestAnimationFrame(() => {
-    markerTipFrame = 0;
-    const root = rootRef.value;
-    const content = markerTipRef.value;
-    if (!root || !content || !hoveredMarker.value) return;
-
-    const rect = root.getBoundingClientRect();
-    markerTipShift.value = computeHorizontalShift({
-      anchorX: rect.left + (rect.width * markerPercent(hoveredMarker.value.value)) / 100,
-      contentWidth: content.offsetWidth,
-      viewportWidth: window.innerWidth,
-      padding: 8,
-    });
-  });
-};
-
-watch([expanded, dragging, hoveredMarker], updateMarkerTipShift, { flush: "post" });
-
-/** 吸附点在轨道上的百分比位置 */
-const markerPercent = (value: number): number => {
-  const span = props.max - props.min;
-  if (span <= 0) return 0;
-  return Math.max(0, Math.min(100, ((value - props.min) / span) * 100));
-};
-
-/** 刻度宽度，需与样式保持一致 */
-const MARKER_TICK_WIDTH = 2;
-/** 吸附点所在轨道宽度 */
-const markerTrackWidth = ref(0);
-let markerResizeObserver: ResizeObserver | null = null;
-
-/** 同步吸附点轨道宽度 */
-const syncMarkerTrackWidth = (): void => {
-  markerTrackWidth.value = trackRef.value?.clientWidth ?? 0;
-};
-
-/** 吸附点容器中心位置，刻度左缘对齐设备像素以保持宽度一致 */
-const markerLeft = (value: number): string => {
-  const width = markerTrackWidth.value;
-  if (width <= 0) return `clamp(1px, ${markerPercent(value)}%, calc(100% - 1px))`;
-  return `${computeMarkerCenter({
-    percent: markerPercent(value),
-    trackWidth: width,
-    tickWidth: MARKER_TICK_WIDTH,
-    dpr: window.devicePixelRatio || 1,
-  })}px`;
-};
 
 /** 内部时间/值，拖拽和自走时以它为准 */
 let localValue = props.modelValue;
@@ -273,18 +213,11 @@ watch(
 
 onMounted(() => {
   applyProgress(localValue);
-  syncMarkerTrackWidth();
-  const track = trackRef.value;
-  if (!track || typeof ResizeObserver === "undefined") return;
-  markerResizeObserver = new ResizeObserver(syncMarkerTrackWidth);
-  markerResizeObserver.observe(track);
 });
 
 onBeforeUnmount(() => {
-  markerResizeObserver?.disconnect();
   stopProgress();
   if (bounceRaf !== null) cancelAnimationFrame(bounceRaf);
-  if (markerTipFrame) cancelAnimationFrame(markerTipFrame);
 });
 </script>
 
@@ -315,7 +248,7 @@ onBeforeUnmount(() => {
     >
       <span
         v-for="(marker, index) in markers"
-        :key="`${marker.value}-${marker.label}-${index}`"
+        :key="markerKey(marker, index)"
         class="apple-slider-marker"
         :style="{ left: markerLeft(marker.value) }"
         @pointerenter.stop="setHoveredMarker(marker, index)"
@@ -324,20 +257,14 @@ onBeforeUnmount(() => {
         <span class="apple-slider-marker-tick" />
       </span>
     </div>
-    <div
-      v-if="hoveredMarker && expanded && !dragging"
+    <SliderMarkerTip
+      v-if="markerTipVisible && hoveredMarker"
       ref="markerTipRef"
+      :marker="hoveredMarker"
+      :percent="markerPercent(hoveredMarker.value)"
+      :shift="markerTipShift"
       class="apple-slider-marker-tip"
-      :style="{
-        left: `clamp(0%, ${markerPercent(hoveredMarker.value)}%, 100%)`,
-        translate: `calc(-50% + ${markerTipShift}px) 0`,
-      }"
-    >
-      <span class="apple-slider-marker-tip-label">{{ hoveredMarker.label }}</span>
-      <span v-if="hoveredMarker.description" class="apple-slider-marker-tip-description">
-        {{ hoveredMarker.description }}
-      </span>
-    </div>
+    />
   </div>
 </template>
 
@@ -428,37 +355,7 @@ onBeforeUnmount(() => {
 }
 
 .apple-slider-marker-tip {
-  position: absolute;
-  bottom: calc(100% + 8px);
   z-index: 10;
-  box-sizing: border-box;
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  width: max-content;
-  max-width: min(360px, calc(100vw - 16px));
-  padding: 4px 8px;
-  border-radius: 8px;
-  border: 1px solid rgb(var(--s-outline-variant) / 0.3);
-  background: rgb(var(--s-surface-bright));
-  color: rgb(var(--s-on-surface));
-  font-size: 12px;
-  font-weight: 500;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  pointer-events: none;
-  translate: -50% 0;
-  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
-}
-
-.apple-slider-marker-tip-label {
-  flex: none;
-  white-space: nowrap;
-}
-
-.apple-slider-marker-tip-description {
-  min-width: 0;
-  color: rgb(var(--s-on-surface-variant));
 }
 
 .apple-slider.is-glowing .apple-slider-track {

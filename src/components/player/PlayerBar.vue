@@ -8,8 +8,7 @@ import { useTrackMenu } from "@/composables/useTrackMenu";
 import { useDownload } from "@/composables/useDownload";
 import { useProgressLyric } from "@/composables/useProgressLyric";
 import { useResponsiveLayout } from "@/composables/useResponsiveLayout";
-import { buildSongSections } from "@/utils/lyric/songSections";
-import type { SliderMarker } from "@/components/ui/sliderMarker";
+import { useSongMarkers } from "@/composables/useSongMarkers";
 import * as player from "@/core/player";
 
 const status = useStatusStore();
@@ -27,15 +26,7 @@ const useCompactLayout = computed(
 /** 是否显示进度条提示 */
 const showTooltip = computed(() => settings.player.showProgressTooltip);
 
-/** 播放条上的唱段刻度，悬浮显示阶段与演唱者 */
-const songMarkers = computed<SliderMarker[]>(() => {
-  if (settings.preset.hideSongSectionMarkers || duration.value <= 0) return [];
-  return buildSongSections(media.parsedLyric).map((section) => ({
-    value: section.time,
-    label: section.part,
-    description: section.agentName,
-  }));
-});
+const songMarkers = useSongMarkers();
 
 const onSeekDragEnd = (value: number): void => {
   const snappedValue = snapToNearestLyric(value);

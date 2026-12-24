@@ -12,9 +12,17 @@ import {
 } from "lyric-kit";
 import { applyLyricExclude } from "@/utils/lyric/lyricStripper";
 import { formatAgentNames } from "@/utils/lyric/agentNames";
-import { extractTTMLAgents, isChorusAgentId } from "@/utils/lyric/ttmlAgents";
+import { extractTTMLAgents, isChorusAgentId, isGroupAgentType } from "@/utils/lyric/ttmlAgents";
 import { normalizeTTMLNamespaces } from "@/utils/lyric/ttmlNamespace";
 import { useSettingsStore } from "@/stores/settings";
+
+/**
+ * 拆分一行引用的多个演唱者 id
+ * @param agentId - TTML 行的 agentId 字段
+ * @returns 非空 id 列表
+ */
+const splitAgentIds = (agentId: string | undefined): string[] =>
+  agentId?.trim().split(/\s+/).filter(Boolean) ?? [];
 
 /**
  * 把歌词源解析成可展示的逐字时间轴，切歌提交与预载预热共用同一管线，保证结果逐字节一致
@@ -54,32 +62,29 @@ export const parseLyricForDisplay = ({
   const excluded = applyLyricExclude(result.lines, track);
   normalizeLyricLines(excluded);
   const displayLines: LyricDisplayLine[] = clampLastLineEnd(excluded, track?.duration);
-  const usedAgentIds = new Set(
-    displayLines.flatMap((line) => line.agentId?.trim().split(/\s+/).filter(Boolean) ?? []),
-  );
+  const usedAgentIds = new Set(displayLines.flatMap((line) => splitAgentIds(line.agentId)));
   const agents = result.metadata.agents;
   const ttmlAgents = source.format === "ttml" ? extractTTMLAgents(content) : undefined;
   const agentTypes = new Map<string, string>();
-  for (const [id, agent] of Object.entries(ttmlAgents ?? {})) {
-    if (agent.type) agentTypes.set(id, agent.type);
-  }
-  for (const [id, agent] of Object.entries(agents ?? {})) {
-    const type = agent.type?.toLowerCase();
-    if (type && !agentTypes.has(id)) agentTypes.set(id, type);
+  // TTML 中的类型优先，缺少时再用 lyric-kit 的解析结果补齐
+  for (const sourceAgents of [ttmlAgents ?? {}, agents ?? {}]) {
+    for (const [id, agent] of Object.entries(sourceAgents)) {
+      if (agent.type && !agentTypes.has(id)) agentTypes.set(id, agent.type);
+    }
   }
   const hasOtherGroupAgent = Array.from(agentTypes).some(
-    ([id, type]) => type === "group" && !isChorusAgentId(id) && usedAgentIds.has(id),
+    ([id, type]) => isGroupAgentType(type) && !isChorusAgentId(id) && usedAgentIds.has(id),
   );
   // 仅在没有其他 group 声部时，未命名的 v1000/v2000 合唱才回退到歌曲全部歌手
   const trackArtistNames = (track?.artists ?? []).map((artist) => artist.name).filter(Boolean);
   // 未传入曲目时只取首个歌手，避免把 amll:meta 中的多语言别名拼成多位歌手
-  const fallbackArtistName =
+  const firstMetaArtistName =
     (result.metadata.artist ?? []).map((name) => name.trim()).find(Boolean) ?? "";
-  const allArtistName = trackArtistNames.length
+  const chorusFallbackName = trackArtistNames.length
     ? formatAgentNames(trackArtistNames)
-    : fallbackArtistName;
+    : firstMetaArtistName;
   for (const line of displayLines) {
-    const agentIds = line.agentId?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const agentIds = splitAgentIds(line.agentId);
     const names = agentIds.flatMap((id) => {
       const info = ttmlAgents?.[id];
       if (info?.names.length) return info.names;
@@ -88,7 +93,7 @@ export const parseLyricForDisplay = ({
     });
     let name = formatAgentNames(names);
     if (!name && !hasOtherGroupAgent && agentIds.some(isChorusAgentId)) {
-      name = allArtistName;
+      name = chorusFallbackName;
     }
     if (name) line.agentName = name;
   }

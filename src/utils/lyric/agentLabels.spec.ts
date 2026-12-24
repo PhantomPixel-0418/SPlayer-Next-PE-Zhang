@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { LyricDisplayLine } from "@shared/types/lyrics";
 
-import { annotateAgentLabels, buildAgentLabels } from "./agentLabels";
+import { annotateAgentLabels, buildAgentLabels, resolveAgentLabelAlign } from "./agentLabels";
 
 const makeLine = (overrides: Partial<LyricDisplayLine> = {}): LyricDisplayLine => ({
   startTime: 0,
@@ -106,5 +106,46 @@ describe("歌词演唱者与唱段标签", () => {
 
     expect(labeledFirst.agentLabel).toBe("A · Verse 1");
     expect(labeledSecond).toBe(second);
+  });
+
+  it("关闭标签时清除已有标签并保留无标签行引用", () => {
+    const labeled = makeLine({ songPart: "Verse 1", agentName: "A", agentLabel: "A · Verse 1" });
+    const plain = makeLine();
+    const [cleared, untouched] = annotateAgentLabels([labeled, plain], false);
+
+    expect(cleared.agentLabel).toBeUndefined();
+    expect(cleared).not.toBe(labeled);
+    expect(untouched).toBe(plain);
+  });
+});
+
+describe("resolveAgentLabelAlign", () => {
+  const attached: HTMLElement[] = [];
+  const mountElement = (align: string): HTMLElement => {
+    const element = document.createElement("div");
+    element.style.textAlign = align;
+    document.body.appendChild(element);
+    attached.push(element);
+    return element;
+  };
+
+  afterEach(() => {
+    for (const element of attached.splice(0)) element.remove();
+  });
+
+  it("把逻辑对齐值映射为物理方向", () => {
+    expect(resolveAgentLabelAlign(mountElement("start"), true)).toBe("left");
+    expect(resolveAgentLabelAlign(mountElement("end"), false)).toBe("right");
+  });
+
+  it("采用实际计算的对齐方向", () => {
+    expect(resolveAgentLabelAlign(mountElement("center"), true)).toBe("center");
+    expect(resolveAgentLabelAlign(mountElement("left"), true)).toBe("left");
+    expect(resolveAgentLabelAlign(mountElement("right"), false)).toBe("right");
+  });
+
+  it("未挂载时按声部回退", () => {
+    expect(resolveAgentLabelAlign(document.createElement("div"), true)).toBe("right");
+    expect(resolveAgentLabelAlign(null, false)).toBe("left");
   });
 });

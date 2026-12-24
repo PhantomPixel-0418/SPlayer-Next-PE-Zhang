@@ -3,7 +3,7 @@ import type { LyricDisplayLine } from "@shared/types/lyrics";
 
 import { DEFAULTS, type LyricAlignment, type SpringParams, LyricRenderer } from "lyric-dom";
 import "lyric-dom/renderer.css";
-import { annotateAgentLabels } from "@/utils/lyric/agentLabels";
+import { annotateAgentLabels, resolveAgentLabelAlign } from "@/utils/lyric/agentLabels";
 
 const props = withDefaults(
   defineProps<{
@@ -143,11 +143,7 @@ interface Emits {
 const emit = defineEmits<Emits>();
 
 /** 带阶段/演唱者标签的展示歌词 */
-const labeledLyrics = computed(() =>
-  props.showAgentLabels
-    ? annotateAgentLabels(props.lyricLines)
-    : props.lyricLines.map((line) => ({ ...line, agentLabel: undefined })),
-);
+const labeledLyrics = computed(() => annotateAgentLabels(props.lyricLines, props.showAgentLabels));
 
 /** 标签注入需要访问的渲染器内部字段 */
 interface LyricRendererInternals {
@@ -217,13 +213,11 @@ const syncLineLabels = (): void => {
       labelElement.dataset.duet = duet;
       changed = true;
     }
-    const lineAlign = getComputedStyle(lineElement).textAlign;
-    labelElement.style.textAlign =
-      lineAlign === "left" || lineAlign === "right" || lineAlign === "center"
-        ? lineAlign
-        : line.isDuet
-          ? "right"
-          : "left";
+    const textAlign = resolveAgentLabelAlign(lineElement, line.isDuet);
+    if (labelElement.style.textAlign !== textAlign) {
+      labelElement.style.textAlign = textAlign;
+      changed = true;
+    }
   }
   if (!changed) return;
   internals.measureLineHeights();

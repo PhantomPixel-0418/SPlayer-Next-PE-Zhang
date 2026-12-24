@@ -79,12 +79,9 @@ describe("滑块吸附点与水平拖拽", () => {
     const tip = wrapper.get(".s-slider-marker-tip");
     expect(tip.text()).toContain("Verse 1");
     expect(tip.text()).toContain("A");
-    expect((tip.element as HTMLElement).style.width).toBe("max-content");
-    expect((tip.element as HTMLElement).style.maxWidth).toBe("min(360px, calc(100vw - 16px))");
-    const spans = tip.findAll("span");
-    expect(spans[0].classes()).toContain("shrink-0");
-    expect(spans[0].classes()).toContain("whitespace-nowrap");
-    expect(spans[1].classes()).toContain("min-w-0");
+    expect(tip.classes()).toContain("slider-marker-tip");
+    expect(tip.find(".slider-marker-tip-label").exists()).toBe(true);
+    expect(tip.find(".slider-marker-tip-description").exists()).toBe(true);
 
     await marker.trigger("pointerleave");
     expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(false);

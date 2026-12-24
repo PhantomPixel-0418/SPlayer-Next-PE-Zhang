@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractTTMLAgents, isChorusAgentId } from "./ttmlAgents";
+import { extractTTMLAgents, isChorusAgentId, isGroupAgentType } from "./ttmlAgents";
 
 /** 包含多个名称、直接文本与合唱 id 的 TTML 片段 */
 const TTML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -12,7 +12,7 @@ const TTML = `<?xml version="1.0" encoding="UTF-8"?>
         <ttm:name type="alias">Alias</ttm:name>
       </ttm:agent>
       <ttm:agent type="person" xml:id="v2">Kei</ttm:agent>
-      <ttm:agent type="group" xml:id="v1000"/>
+      <ttm:agent type=" Group " xml:id="v1000"/>
     </metadata>
   </head>
   <body><div><p begin="0s" end="1s">lyric</p></div></body>
@@ -34,6 +34,13 @@ describe("提取 TTML 演唱者信息", () => {
     expect(isChorusAgentId("V1000")).toBe(true);
     expect(isChorusAgentId("v1")).toBe(false);
     expect(isChorusAgentId("v1001")).toBe(false);
+  });
+
+  it("归一化实体类型并识别 group", () => {
+    expect(isGroupAgentType(" Group ")).toBe(true);
+    expect(isGroupAgentType("group")).toBe(true);
+    expect(isGroupAgentType("person")).toBe(false);
+    expect(isGroupAgentType(undefined)).toBe(false);
   });
 
   it("无法解析时返回空的无原型表", () => {

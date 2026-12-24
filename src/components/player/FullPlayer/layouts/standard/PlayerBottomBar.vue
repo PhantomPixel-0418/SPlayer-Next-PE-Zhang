@@ -8,8 +8,7 @@ import { useDownload, buildDownloadQualityItems } from "@/composables/useDownloa
 import { usePlaylistPicker } from "@/composables/usePlaylistPicker";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { useProgressLyric } from "@/composables/useProgressLyric";
-import { buildSongSections } from "@/utils/lyric/songSections";
-import type { SliderMarker } from "@/components/ui/sliderMarker";
+import { useSongMarkers } from "@/composables/useSongMarkers";
 import * as player from "@/core/player";
 import { setPlayerExpanded } from "@/services/playerTransition";
 import { useFullPlayer } from "../../context";
@@ -27,15 +26,7 @@ const { immersive, onBarEnter, onBarLeave } = useFullPlayer();
 const { timeDisplay, toggleTimeFormat } = useTimeFormat();
 const { snapToNearestLyric } = useProgressLyric();
 
-/** 播放条上的唱段刻度，悬浮显示阶段与演唱者 */
-const songMarkers = computed<SliderMarker[]>(() => {
-  if (settings.preset.hideSongSectionMarkers || duration.value <= 0) return [];
-  return buildSongSections(media.parsedLyric).map((section) => ({
-    value: section.time,
-    label: section.part,
-    description: section.agentName,
-  }));
-});
+const songMarkers = useSongMarkers();
 
 /** 加载中的歌曲使用队列当前项兜底 */
 const displayTrack = computed(() => media.track ?? status.currentTrack);

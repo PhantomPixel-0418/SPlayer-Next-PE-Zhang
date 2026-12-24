@@ -55,12 +55,36 @@ export const buildAgentLabels = (lines: readonly LyricDisplayLine[]): Array<stri
 };
 
 /**
+ * 解析歌词标签应使用的对齐方向
+ *
+ * 已挂载行优先采用实际计算样式，并把逻辑对齐值映射为物理方向；
+ * 未挂载时按声部回退，避免读到空样式
+ * @param lineElement - 歌词行元素
+ * @param isDuet - 是否为右对齐对唱行
+ * @returns 标签的对齐方向
+ */
+export const resolveAgentLabelAlign = (
+  lineElement: Element | null | undefined,
+  isDuet: boolean,
+): "left" | "right" | "center" => {
+  const lineAlign = lineElement?.isConnected ? getComputedStyle(lineElement).textAlign : "";
+  if (lineAlign === "start") return "left";
+  if (lineAlign === "end") return "right";
+  if (lineAlign === "left" || lineAlign === "right" || lineAlign === "center") return lineAlign;
+  return isDuet ? "right" : "left";
+};
+
+/**
  * 把演唱者与唱段标签写入歌词行的展示副本
  * @param lines - 原始歌词行
- * @returns 带 agentLabel 的歌词行，无标签时保持原引用
+ * @param showLabels - 是否显示标签，关闭时清除已有标签
+ * @returns 带 agentLabel 的歌词行，无变化时保持原引用
  */
-export const annotateAgentLabels = (lines: readonly LyricDisplayLine[]): LyricDisplayLine[] => {
-  const labels = buildAgentLabels(lines);
+export const annotateAgentLabels = (
+  lines: readonly LyricDisplayLine[],
+  showLabels = true,
+): LyricDisplayLine[] => {
+  const labels = showLabels ? buildAgentLabels(lines) : [];
   return lines.map((line, index) => {
     const label = labels[index];
     if (label === line.agentLabel) return line;

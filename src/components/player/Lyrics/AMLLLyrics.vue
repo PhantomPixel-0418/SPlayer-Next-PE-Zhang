@@ -8,7 +8,7 @@ import {
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import { getCurrentTime } from "@/services/playback";
-import { annotateAgentLabels } from "@/utils/lyric/agentLabels";
+import { annotateAgentLabels, resolveAgentLabelAlign } from "@/utils/lyric/agentLabels";
 import "@applemusic-like-lyrics/core/style.css";
 
 const props = withDefaults(
@@ -119,11 +119,7 @@ const processedLyrics = computed(() => {
     }
     return newLine;
   });
-  const annotated = annotateAgentLabels(lines);
-  if (!props.showAgentLabels) {
-    for (const line of annotated) delete line.agentLabel;
-  }
-  return annotated;
+  return annotateAgentLabels(lines, props.showAgentLabels);
 });
 
 // 行点击事件回调
@@ -186,8 +182,7 @@ const applyAgentLabels = (player = playerRef.value): void => {
     }
     if (labelElement.textContent !== text) labelElement.textContent = text;
     labelElement.dataset.duet = String(Boolean(line.isDuet));
-    // 分组在进入渲染范围前可能尚未挂载，不能依赖 getComputedStyle 判断对齐
-    labelElement.style.textAlign = line.isDuet ? "right" : "left";
+    labelElement.style.textAlign = resolveAgentLabelAlign(group.mainLine.getElement(), line.isDuet);
   }
 };
 
