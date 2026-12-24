@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { extractTTMLAgents, isChorusAgentId, isGroupAgentType } from "./ttmlAgents";
 
@@ -41,6 +41,34 @@ describe("提取 TTML 演唱者信息", () => {
     expect(isGroupAgentType("group")).toBe(true);
     expect(isGroupAgentType("person")).toBe(false);
     expect(isGroupAgentType(undefined)).toBe(false);
+  });
+
+  it("直接文本合并普通文本与 CDATA 且不插入分隔符", () => {
+    const attributes: Record<string, string> = { "xml:id": "v2", type: "person" };
+    const agent = {
+      localName: "agent",
+      tagName: "ttm:agent",
+      getAttribute: (name: string) => attributes[name] ?? null,
+      attributes: [
+        { localName: "type", value: "person" },
+        { localName: "id", value: "v2" },
+      ],
+      getElementsByTagName: () => [],
+      childNodes: [
+        { nodeType: 3, textContent: "Ke" },
+        { nodeType: 4, textContent: "i" },
+      ],
+    };
+    const fakeDocument = {
+      querySelector: () => null,
+      getElementsByTagName: () => [agent],
+    } as unknown as Document;
+    const spy = vi.spyOn(DOMParser.prototype, "parseFromString").mockReturnValue(fakeDocument);
+    try {
+      expect(extractTTMLAgents("<ttm:agent>").v2).toEqual({ names: ["Kei"], type: "person" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("无法解析时返回空的无原型表", () => {

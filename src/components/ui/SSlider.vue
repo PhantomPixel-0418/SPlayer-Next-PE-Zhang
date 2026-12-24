@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useSliderMarkers } from "@/composables/useSliderMarkers";
 import { computeHorizontalShift } from "./floating";
-import type { SliderMarker } from "./sliderMarker";
+import { getMarkerAriaLabel, type SliderMarker } from "./sliderMarker";
 import SliderMarkerTip from "./SliderMarkerTip.vue";
 
 export interface SSliderProps {
@@ -103,6 +103,8 @@ const {
   hoveredMarker,
   setHoveredMarker,
   clearHoveredMarker,
+  setFocusedMarker,
+  clearFocusedMarker,
   markerKey,
   markerPercent,
   markerLeft,
@@ -188,6 +190,19 @@ const onMarkClick = (value: number): void => {
   dragValue.value = value;
   emit("change", value);
   emit("update:modelValue", value);
+};
+
+/**
+ * 键盘激活吸附点时按拖拽结束语义提交取值
+ * @param marker - 目标吸附点
+ * @param event - 点击事件，仅处理键盘触发的无指针点击
+ */
+const onMarkerActivate = (marker: SliderMarker, event: MouseEvent): void => {
+  if (event.detail !== 0 || props.disabled) return;
+  dragValue.value = marker.value;
+  emit("change", marker.value);
+  emit("update:modelValue", marker.value);
+  emit("dragEnd", marker.value);
 };
 
 /** popover 是否可见（拖拽点 hover 或拖拽中） */
@@ -335,17 +350,22 @@ const onPointerUp = (): void => {
           "
         />
       </div>
-      <div v-if="markers?.length" class="s-slider-markers absolute inset-0 z-10" aria-hidden="true">
-        <span
+      <div v-if="markers?.length" class="s-slider-markers absolute inset-0 z-10">
+        <button
           v-for="(marker, index) in markers"
           :key="markerKey(marker, index)"
+          type="button"
           class="s-slider-marker"
+          :aria-label="getMarkerAriaLabel(marker)"
           :style="{ left: markerLeft(marker.value) }"
           @pointerenter="setHoveredMarker(marker, index)"
           @pointerleave="clearHoveredMarker()"
+          @focus="setFocusedMarker(marker, index)"
+          @blur="clearFocusedMarker()"
+          @click="onMarkerActivate(marker, $event)"
         >
           <span class="s-slider-marker-tick" />
-        </span>
+        </button>
       </div>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
@@ -546,8 +566,24 @@ const onPointerUp = (): void => {
   display: flex;
   align-items: center;
   justify-content: center;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
   pointer-events: auto;
   cursor: default;
+}
+
+.s-slider-marker:focus-visible {
+  outline: 2px solid rgb(var(--s-primary));
+  outline-offset: -2px;
+  border-radius: 9999px;
+}
+
+.s-slider--cover .s-slider-marker:focus-visible {
+  outline-color: rgb(var(--s-cover));
 }
 
 .s-slider-marker-tick {
@@ -565,7 +601,8 @@ const onPointerUp = (): void => {
   }
 }
 
-.s-slider-marker:hover .s-slider-marker-tick {
+.s-slider-marker:hover .s-slider-marker-tick,
+.s-slider-marker:focus-visible .s-slider-marker-tick {
   background: rgb(var(--s-on-surface) / 0.72);
 
   .s-slider--cover & {

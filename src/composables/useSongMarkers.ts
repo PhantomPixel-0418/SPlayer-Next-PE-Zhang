@@ -1,5 +1,4 @@
 import { computed } from "vue";
-import { storeToRefs } from "pinia";
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useSettingsStore } from "@/stores/settings";
@@ -14,12 +13,11 @@ export const useSongMarkers = () => {
   const status = useStatusStore();
   const media = useMediaStore();
   const settings = useSettingsStore();
-  const { duration } = storeToRefs(status);
 
   return computed<SliderMarker[]>(() => {
-    if (settings.preset.hideSongSectionMarkers || duration.value <= 0) return [];
+    if (settings.preset.hideSongSectionMarkers || status.duration <= 0) return [];
     return buildSongSections(media.parsedLyric).map((section) => ({
-      value: section.time,
+      value: section.time - status.lyricOffsetMs,
       label: section.part,
       description: section.agentName,
     }));

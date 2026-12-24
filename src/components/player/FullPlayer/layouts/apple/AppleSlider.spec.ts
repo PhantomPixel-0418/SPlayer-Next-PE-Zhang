@@ -1,32 +1,52 @@
 import { mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { nextTick } from "vue";
 
 import AppleSlider from "./AppleSlider.vue";
 
 const markers = [{ value: 25, label: "Verse 1", description: "A" }];
 
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
 describe("苹果风格进度条唱段刻度", () => {
   it("未聚焦时收起刻度，聚焦后展开", async () => {
     const wrapper = mount(AppleSlider, {
       props: { modelValue: 0, max: 100, markers },
+      attachTo: document.body,
     });
-    const container = wrapper.get(".apple-slider-markers");
+    try {
+      const container = wrapper.get(".apple-slider-markers");
+      expect(container.classes()).not.toContain("is-expanded");
+      expect(container.attributes("aria-hidden")).toBeUndefined();
 
-    expect(container.classes()).not.toContain("is-expanded");
+      const marker = wrapper.get<HTMLButtonElement>(".apple-slider-marker");
+      expect(marker.element.tagName).toBe("BUTTON");
+      expect(marker.attributes("type")).toBe("button");
+      expect(marker.attributes("aria-label")).toBe("Verse 1 · A");
 
-    await wrapper.trigger("pointerenter");
-    expect(container.classes()).toContain("is-expanded");
+      marker.element.focus();
+      await nextTick();
+      expect(container.classes()).toContain("is-expanded");
+      expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(true);
 
-    await wrapper.trigger("pointerleave");
-    expect(container.classes()).not.toContain("is-expanded");
+      marker.element.blur();
+      await nextTick();
+      expect(container.classes()).not.toContain("is-expanded");
+      expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
-  it("聚焦并悬停刻度时显示唱段详情", async () => {
+  it("悬停时展开刻度并显示唱段详情", async () => {
     const wrapper = mount(AppleSlider, {
       props: { modelValue: 0, max: 100, markers },
     });
 
     await wrapper.trigger("pointerenter");
+    expect(wrapper.get(".apple-slider-markers").classes()).toContain("is-expanded");
     await wrapper.get(".apple-slider-marker").trigger("pointerenter");
     const tip = wrapper.get(".apple-slider-marker-tip");
     expect(tip.text()).toContain("Verse 1");
@@ -36,6 +56,23 @@ describe("苹果风格进度条唱段刻度", () => {
 
     await wrapper.trigger("pointerleave");
     expect(wrapper.find(".apple-slider-marker-tip").exists()).toBe(false);
+  });
+
+  it("刻度支持键盘激活跳转", async () => {
+    const wrapper = mount(AppleSlider, {
+      props: { modelValue: 0, max: 100, markers },
+      attachTo: document.body,
+    });
+    try {
+      const marker = wrapper.get<HTMLButtonElement>(".apple-slider-marker");
+      marker.element.focus();
+      await nextTick();
+      marker.element.click();
+      await nextTick();
+      expect(wrapper.emitted("change")?.[0]).toEqual([25]);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("刻度更新后使用最新详情，移除后收起提示", async () => {

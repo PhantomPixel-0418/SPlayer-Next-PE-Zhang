@@ -134,6 +134,21 @@ const LOCALIZED_ARTIST_TTML = `<?xml version="1.0" encoding="UTF-8"?>
   </body>
 </tt>`;
 
+/** 歌词行引用 Object 原型属性名的 TTML */
+const PROTOTYPE_AGENT_TTML = `<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xml:lang="en">
+  <head>
+    <metadata>
+      <ttm:agent xml:id="v1" type="person"><ttm:name>Mio</ttm:name></ttm:agent>
+    </metadata>
+  </head>
+  <body>
+    <div begin="0s" end="4s">
+      <p begin="0s" end="4s" ttm:agent="toString"><span begin="0s" end="1s">Hello</span></p>
+    </div>
+  </body>
+</tt>`;
+
 /**
  * 创建只包含展示管线所需字段的曲目
  * @param artists - 歌手名称列表
@@ -219,5 +234,15 @@ describe("歌词展示解析", () => {
     });
 
     expect(result.lines.map((line) => line.agentName)).toEqual(["Taylor Swift"]);
+  });
+
+  it("忽略歌词行引用的原型属性名", () => {
+    const result = parseLyricForDisplay({
+      source: { source: "external", format: "ttml" },
+      input: { content: PROTOTYPE_AGENT_TTML },
+      track: null,
+    });
+
+    expect(result.lines.map((line) => line.agentName)).toEqual([undefined]);
   });
 });

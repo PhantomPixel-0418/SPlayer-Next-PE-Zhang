@@ -42,14 +42,15 @@ export const useSliderMarkers = (options: UseSliderMarkersOptions) => {
 
   /** 当前悬停吸附点的身份键，通过键关联最新列表而不是持有对象引用 */
   const hoveredMarkerKey = ref<string | null>(null);
+  /** 当前键盘聚焦吸附点的身份键，失去悬停时回退展示 */
+  const focusedMarkerKey = ref<string | null>(null);
 
-  /** 当前悬停的吸附点，始终从最新 markers 派生 */
+  /** 当前激活的吸附点（优先悬停，其次键盘焦点），始终从最新 markers 派生 */
   const hoveredMarker = computed(() => {
-    if (hoveredMarkerKey.value === null) return null;
+    const activeKey = hoveredMarkerKey.value ?? focusedMarkerKey.value;
+    if (activeKey === null) return null;
     return (
-      options
-        .markers()
-        ?.find((marker, index) => markerKey(marker, index) === hoveredMarkerKey.value) ?? null
+      options.markers()?.find((marker, index) => markerKey(marker, index) === activeKey) ?? null
     );
   });
 
@@ -65,6 +66,20 @@ export const useSliderMarkers = (options: UseSliderMarkersOptions) => {
   /** 清除悬停吸附点，避免列表移除后残留提示 */
   const clearHoveredMarker = (): void => {
     hoveredMarkerKey.value = null;
+  };
+
+  /**
+   * 记录键盘聚焦的吸附点，使键盘用户也能查看详情
+   * @param marker - 吸附点
+   * @param index - 吸附点在当前列表中的下标
+   */
+  const setFocusedMarker = (marker: SliderMarker, index: number): void => {
+    focusedMarkerKey.value = markerKey(marker, index);
+  };
+
+  /** 清除键盘聚焦的吸附点，避免失焦后残留提示 */
+  const clearFocusedMarker = (): void => {
+    focusedMarkerKey.value = null;
   };
 
   /**
@@ -202,6 +217,8 @@ export const useSliderMarkers = (options: UseSliderMarkersOptions) => {
     hoveredMarker,
     setHoveredMarker,
     clearHoveredMarker,
+    setFocusedMarker,
+    clearFocusedMarker,
     markerKey,
     markerPercent,
     markerLeft,

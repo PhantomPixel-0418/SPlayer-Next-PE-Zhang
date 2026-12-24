@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { Track, PlayerState, LoadResult } from "@shared/types/player";
-import type { LyricLine } from "lyric-kit";
+import type { LyricLine, LyricSpan, LyricWord } from "lyric-kit";
 import type { LyricData } from "@shared/types/lyrics";
 
 import type {
@@ -68,6 +68,58 @@ let authoritativeLoadsInFlight = 0;
 const emitter = new EventEmitter<NowPlayingEvents>();
 
 /**
+ * 仅保留公开的歌词片段字段，剔除展示层附加数据
+ * @param span - 歌词片段
+ * @returns 公开字段组成的片段
+ */
+const toPublicSpan = (span: LyricSpan): LyricSpan => ({
+  word: span.word,
+  startTime: span.startTime,
+  endTime: span.endTime,
+});
+
+/**
+ * 仅保留公开的歌词单词字段，递归过滤注音中的附加数据
+ * @param word - 歌词单词
+ * @returns 公开字段组成的单词
+ */
+const toPublicWord = (word: LyricWord): LyricWord => {
+  const result: LyricWord = {
+    word: word.word,
+    startTime: word.startTime,
+    endTime: word.endTime,
+  };
+  if (word.romanWord !== undefined) result.romanWord = word.romanWord;
+  if (word.obscene !== undefined) result.obscene = word.obscene;
+  if (word.ruby !== undefined) result.ruby = word.ruby.map(toPublicSpan);
+  if (word.emptyBeat !== undefined) result.emptyBeat = word.emptyBeat;
+  return result;
+};
+
+/**
+ * 仅保留公开的歌词行字段，避免 agentName、agentLabel 等展示字段进入对外载荷
+ * @param line - 歌词行
+ * @returns 公开字段组成的歌词行
+ */
+const toPublicLine = (line: LyricLine): LyricLine => {
+  const result: LyricLine = {
+    words: line.words.map(toPublicWord),
+    translatedLyric: line.translatedLyric,
+    romanLyric: line.romanLyric,
+    startTime: line.startTime,
+    endTime: line.endTime,
+    isBG: line.isBG,
+    isDuet: line.isDuet,
+  };
+  if (line.id !== undefined) result.id = line.id;
+  if (line.language !== undefined) result.language = line.language;
+  if (line.agentId !== undefined) result.agentId = line.agentId;
+  if (line.songPart !== undefined) result.songPart = line.songPart;
+  if (line.blockIndex !== undefined) result.blockIndex = line.blockIndex;
+  return result;
+};
+
+/**
  * 偏移存储 key：按（曲目, 歌词源）区分，各来源时间轴独立，在线歌词按平台再分
  * @param trackId - 曲目 ID
  * @param source - 歌词源，null（歌词未加载）时退化为裸 trackId
@@ -102,7 +154,7 @@ let currentOffsetKey = "";
 export const update = (track: Track | null, lyric: LyricLine[], source: LyricData): void => {
   const trackChanged = (currentTrack?.id ?? null) !== (track?.id ?? null);
   currentTrack = track;
-  currentLyric = lyric;
+  currentLyric = lyric.map(toPublicLine);
   currentSource = source;
   if (pendingTransition && pendingTransition.trackId === track?.id) {
     const { anchor } = pendingTransition;

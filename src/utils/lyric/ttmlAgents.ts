@@ -80,10 +80,10 @@ export const extractTTMLAgents = (content: string): Record<string, TTMLAgentInfo
     );
 
     const directText = Array.from(agent.childNodes)
-      .filter((node) => node.nodeType === 3)
-      .map((node) => node.textContent?.trim() || "")
-      .filter(Boolean)
-      .join(" ");
+      .filter((node) => node.nodeType === 3 || node.nodeType === 4)
+      .map((node) => node.textContent || "")
+      .join("")
+      .trim();
     if (!names.length && directText) names.push(directText);
 
     agents[id] = {

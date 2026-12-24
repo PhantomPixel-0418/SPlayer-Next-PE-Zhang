@@ -24,6 +24,14 @@ export interface MarkerCenterOptions {
 const MARKER_EDGE_MARGIN = 1;
 
 /**
+ * 生成吸附点的可访问名称
+ * @param marker - 吸附点
+ * @returns 供读屏器朗读的名称
+ */
+export const getMarkerAriaLabel = (marker: SliderMarker): string =>
+  marker.description ? `${marker.label} · ${marker.description}` : marker.label;
+
+/**
  * 将刻度左缘对齐到设备像素，并保持在轨道内
  * @param options - 百分比位置、轨道宽度、刻度宽度与设备像素比
  * @returns 标记容器中心相对轨道左侧的位置

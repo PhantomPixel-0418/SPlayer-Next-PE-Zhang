@@ -1,7 +1,12 @@
 import { mount, type VueWrapper } from "@vue/test-utils";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 
 import SSlider from "./SSlider.vue";
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
 
 /** 给水平拖拽区设置固定几何，便于按坐标断言取值 */
 const mockHitboxRect = (wrapper: VueWrapper): HTMLElement => {
@@ -104,5 +109,38 @@ describe("滑块吸附点与水平拖拽", () => {
 
     await wrapper.setProps({ markers: [] });
     expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(false);
+  });
+
+  it("吸附点可聚焦并支持键盘激活", async () => {
+    const wrapper = mount(SSlider, {
+      props: {
+        modelValue: 0,
+        markers: [{ value: 25, label: "Verse 1", description: "A" }],
+      },
+      attachTo: document.body,
+    });
+    try {
+      expect(wrapper.get(".s-slider-markers").attributes("aria-hidden")).toBeUndefined();
+      const marker = wrapper.get<HTMLButtonElement>(".s-slider-marker");
+      expect(marker.element.tagName).toBe("BUTTON");
+      expect(marker.attributes("type")).toBe("button");
+      expect(marker.attributes("aria-label")).toBe("Verse 1 · A");
+
+      marker.element.focus();
+      await nextTick();
+      expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(true);
+
+      marker.element.click();
+      await nextTick();
+      expect(wrapper.emitted("change")?.[0]).toEqual([25]);
+      expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([25]);
+      expect(wrapper.emitted("dragEnd")?.[0]).toEqual([25]);
+
+      marker.element.blur();
+      await nextTick();
+      expect(wrapper.find(".s-slider-marker-tip").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
   });
 });

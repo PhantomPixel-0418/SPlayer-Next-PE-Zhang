@@ -160,6 +160,22 @@ interface LyricRendererInternals {
 /** 阶段标签的类名 */
 const AGENT_LABEL_CLASS = "lp-agent-label";
 
+/**
+ * 计算标签应使用的水平对齐
+ *
+ * 显式对齐设置直接跟随配置；auto 模式才读取行元素受样式影响后的对齐
+ * @param lineElement - 标签所属歌词行元素
+ * @param line - 歌词行
+ * @returns 标签的水平对齐
+ */
+const resolveLineLabelAlign = (
+  lineElement: HTMLElement,
+  line: LyricDisplayLine,
+): Exclude<LyricAlignment, "auto"> => {
+  if (props.alignment !== "auto") return props.alignment;
+  return resolveAgentLabelAlign(lineElement, line.isDuet);
+};
+
 const containerRef = ref<HTMLElement>();
 const bottomLineEl = ref<HTMLElement>();
 let renderer: LyricRenderer | null = null;
@@ -213,7 +229,7 @@ const syncLineLabels = (): void => {
       labelElement.dataset.duet = duet;
       changed = true;
     }
-    const textAlign = resolveAgentLabelAlign(lineElement, line.isDuet);
+    const textAlign = resolveLineLabelAlign(lineElement, line);
     if (labelElement.style.textAlign !== textAlign) {
       labelElement.style.textAlign = textAlign;
       changed = true;
@@ -322,7 +338,10 @@ watch(
 
 watch(
   () => props.alignment,
-  (v) => renderer?.setConfig({ alignment: v }),
+  (v) => {
+    renderer?.setConfig({ alignment: v });
+    syncLineLabels();
+  },
 );
 
 watch(

@@ -26,7 +26,8 @@ export const buildSongSections = (lines: readonly LyricDisplayLine[]): LyricSong
   for (const line of lines) {
     if (line.isBG) continue;
     const part = line.songPart?.trim() || "";
-    if (part && part !== currentPart) {
+    if (!part) continue;
+    if (part !== currentPart) {
       current = { time: line.startTime, part };
       sections.push(current);
       currentPart = part;

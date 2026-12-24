@@ -61,8 +61,8 @@ defineExpose({ getElement });
 }
 
 .slider-marker-tip-label {
-  flex: none;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
 }
 
 .slider-marker-tip-description {

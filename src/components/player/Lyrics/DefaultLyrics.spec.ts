@@ -137,6 +137,32 @@ describe("默认歌词引擎配置同步", () => {
     }
   });
 
+  it("切换水平对齐时同步更新行标签对齐", async () => {
+    const wrapper = mount(DefaultLyrics, {
+      props: {
+        lyricLines: [{ ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" }],
+        alignment: "auto",
+      },
+      global: lyricGlobals,
+    });
+    try {
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("left");
+
+      await wrapper.setProps({ alignment: "center" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe(
+        "center",
+      );
+
+      await wrapper.setProps({ alignment: "right" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("right");
+
+      await wrapper.setProps({ alignment: "auto" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("left");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("关闭歌词标签设置后移除行标签，重新开启后恢复", async () => {
     const settings = useSettingsStore();
     const wrapper = mount(Lyrics, {

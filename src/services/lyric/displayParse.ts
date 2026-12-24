@@ -88,7 +88,7 @@ export const parseLyricForDisplay = ({
     const names = agentIds.flatMap((id) => {
       const info = ttmlAgents?.[id];
       if (info?.names.length) return info.names;
-      const agent = agents?.[id];
+      const agent = agents && Object.hasOwn(agents, id) ? agents[id] : undefined;
       return agent?.name ? [agent.name] : [];
     });
     let name = formatAgentNames(names);

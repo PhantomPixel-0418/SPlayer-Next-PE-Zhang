@@ -47,4 +47,14 @@ describe("播放条唱段标记", () => {
       { time: 4000, part: "Chorus", agentName: "B" },
     ]);
   });
+
+  it("无唱段行不把演唱者补到上一唱段", () => {
+    const sections = buildSongSections([
+      makeLine({ startTime: 0, songPart: "Verse 1" }),
+      makeLine({ startTime: 1000, agentName: "A" }),
+      makeLine({ startTime: 2000, songPart: "Verse 1", agentName: "B" }),
+    ]);
+
+    expect(sections).toEqual([{ time: 0, part: "Verse 1", agentName: "B" }]);
+  });
 });
