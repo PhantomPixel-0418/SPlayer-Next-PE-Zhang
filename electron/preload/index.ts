@@ -674,8 +674,8 @@ const api = {
     },
   },
   nowPlaying: {
-    // 渲染进程同步当前播放状态到主进程
-    update: (payload: unknown) => ipcRenderer.send("nowPlaying:update", payload),
+    // 渲染进程同步当前播放状态到主进程，并确认主进程是否接受本次更新
+    update: (payload: unknown) => ipcRenderer.invoke("nowPlaying:update", payload),
     // 拉取当前完整快照
     requestSnapshot: () => ipcRenderer.invoke("nowPlaying:requestSnapshot"),
     // 写入指定曲目的歌词偏移（ms），0 视为清除

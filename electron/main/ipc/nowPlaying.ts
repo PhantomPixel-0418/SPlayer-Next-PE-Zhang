@@ -1,13 +1,20 @@
 import { ipcMain } from "electron";
 import { broadcast } from "@main/utils/broadcast";
+import { ipcLog } from "@main/utils/logger";
 import { wsBroadcast } from "@main/server/broadcast";
 import * as nowPlaying from "@main/services/nowPlaying";
 import type { NowPlayingUpdatePayload } from "@shared/types/nowPlaying";
 
 export const registerNowPlayingIpc = (): void => {
-  // 渲染进程同步当前播放状态到主进程
-  ipcMain.on("nowPlaying:update", (_event, payload: NowPlayingUpdatePayload) => {
-    nowPlaying.update(payload.track, payload.lyric, payload.source);
+  // 渲染进程同步当前播放状态到主进程；转换失败时隔离异常并向发送窗口确认拒绝
+  ipcMain.handle("nowPlaying:update", (_event, payload: NowPlayingUpdatePayload) => {
+    try {
+      nowPlaying.update(payload.track, payload.lyric, payload.source);
+      return true;
+    } catch (error) {
+      ipcLog.error("拒绝无效歌词快照更新", error);
+      return false;
+    }
   });
 
   // 渲染进程写入指定曲目的歌词偏移

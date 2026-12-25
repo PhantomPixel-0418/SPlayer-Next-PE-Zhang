@@ -61,7 +61,7 @@ const mockWindowApi = {
     isTaskbarLyricOpen: vi.fn().mockResolvedValue(false),
   },
   nowPlaying: {
-    update: vi.fn(),
+    update: vi.fn().mockResolvedValue(true),
     updatePlaybackState: vi.fn(),
     updateLyricLine: vi.fn(),
   },

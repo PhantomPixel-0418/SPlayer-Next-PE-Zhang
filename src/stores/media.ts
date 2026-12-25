@@ -47,7 +47,7 @@ export const useMediaStore = defineStore("media", () => {
   /** 当前歌词文件制作者列表 */
   const lyricAuthors = ref<string[]>([]);
 
-  /** 同步当前歌词源到主进程 */
+  /** 同步当前歌词源到主进程，并记录主进程拒绝或 IPC 失败 */
   const syncToMain = (): void => {
     try {
       const payload = {
@@ -55,7 +55,14 @@ export const useMediaStore = defineStore("media", () => {
         lyric: toRaw(parsedLyric.value),
         source: activeLyric.value ? toRaw(activeLyric.value) : null,
       };
-      window.api.nowPlaying.update(payload);
+      void window.api.nowPlaying.update(payload).then(
+        (accepted) => {
+          if (!accepted) console.error("[media] syncToMain rejected by main process");
+        },
+        (error) => {
+          console.error("[media] syncToMain failed", error);
+        },
+      );
     } catch (error) {
       console.error("[media] syncToMain failed", error);
     }

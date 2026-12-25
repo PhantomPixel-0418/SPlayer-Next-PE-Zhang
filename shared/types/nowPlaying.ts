@@ -49,8 +49,8 @@ export interface NowPlayingLyricOffsetSync {
 
 /** NowPlaying API */
 export interface NowPlayingApi {
-  /** 同步当前播放状态到主进程 */
-  update: (payload: NowPlayingUpdatePayload) => void;
+  /** 同步当前播放状态到主进程；主进程拒绝无效歌词更新时返回 false */
+  update: (payload: NowPlayingUpdatePayload) => Promise<boolean>;
   /** 拉取当前完整快照 */
   requestSnapshot: () => Promise<NowPlayingSnapshot>;
   /** 写入指定曲目的歌词偏移（ms）；0 视为清除 */
