@@ -96,7 +96,7 @@ beforeEach(async () => {
         stop: mocks.stop,
       },
       download: { lookup: async () => null },
-      nowPlaying: { update: vi.fn() },
+      nowPlaying: { update: vi.fn().mockResolvedValue(true) },
     },
   });
   mocks.load.mockResolvedValue({

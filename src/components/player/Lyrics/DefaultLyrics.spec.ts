@@ -17,6 +17,10 @@ vi.mock("@/stores/settings", async () => {
       springDamping: 15,
       springStiffness: 90,
     },
+    preset: {
+      hideLyricAgentLabels: false,
+      hideSongSectionMarkers: false,
+    },
   });
   return { useSettingsStore: () => settings };
 });
@@ -100,6 +104,90 @@ describe("默认歌词引擎配置同步", () => {
       expect(wrapper.get(".lp-main").text()).toBe("新歌词");
       expect(wrapper.classes()).toContain("lp-align-right");
     } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("在演唱者与唱段变化时插入组合标签并按声部对齐", () => {
+    const wrapper = mount(DefaultLyrics, {
+      props: {
+        lyricLines: [
+          { ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" },
+          {
+            ...makeLine("朝焼け"),
+            agentId: "v2",
+            agentName: "Kei",
+            songPart: "Verse 1",
+            isDuet: true,
+          },
+        ],
+      },
+      global: lyricGlobals,
+    });
+    try {
+      const labels = wrapper.findAll(".lp-agent-label");
+      expect(labels.map((label) => label.text())).toEqual(["Mio · Verse 1", "Verse 1 · Kei"]);
+      expect(labels.every((label) => label.classes("lp-sub"))).toBe(true);
+      expect(labels[0].attributes("data-duet")).toBe("false");
+      expect(labels[1].attributes("data-duet")).toBe("true");
+      expect((labels[0].element as HTMLElement).style.textAlign).toBe("left");
+      expect((labels[1].element as HTMLElement).style.textAlign).toBe("right");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("切换水平对齐时同步更新行标签对齐", async () => {
+    const wrapper = mount(DefaultLyrics, {
+      props: {
+        lyricLines: [{ ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" }],
+        alignment: "auto",
+      },
+      global: lyricGlobals,
+    });
+    try {
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("left");
+
+      await wrapper.setProps({ alignment: "center" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe(
+        "center",
+      );
+
+      await wrapper.setProps({ alignment: "right" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("right");
+
+      await wrapper.setProps({ alignment: "auto" });
+      expect((wrapper.get(".lp-agent-label").element as HTMLElement).style.textAlign).toBe("left");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("关闭歌词标签设置后移除行标签，重新开启后恢复", async () => {
+    const settings = useSettingsStore();
+    const wrapper = mount(Lyrics, {
+      props: {
+        lyricLines: [{ ...makeLine("海風"), agentId: "v1", agentName: "Mio", songPart: "Verse 1" }],
+      },
+      global: lyricGlobals,
+    });
+    try {
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label").map((label) => label.text())).toEqual([
+        "Mio · Verse 1",
+      ]);
+      settings.preset.hideLyricAgentLabels = true;
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label")).toHaveLength(0);
+      settings.preset.hideLyricAgentLabels = false;
+      await nextTick();
+      await flushPromises();
+      expect(wrapper.findAll(".lp-agent-label").map((label) => label.text())).toEqual([
+        "Mio · Verse 1",
+      ]);
+    } finally {
+      settings.preset.hideLyricAgentLabels = false;
       wrapper.unmount();
     }
   });

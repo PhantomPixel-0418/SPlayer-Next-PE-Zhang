@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import type { LyricLine } from "lyric-kit";
+import type { LyricDisplayLine } from "@shared/types/lyrics";
 
 import { DEFAULTS, type LyricAlignment, type SpringParams, LyricRenderer } from "lyric-dom";
 import "lyric-dom/renderer.css";
+import { annotateAgentLabels, resolveAgentLabelAlign } from "@/utils/lyric/agentLabels";
 
 const props = withDefaults(
   defineProps<{
     /** 歌词行数据数组 */
-    lyricLines: LyricLine[];
+    lyricLines: LyricDisplayLine[];
     /** 是否正在播放 */
     playing?: boolean;
     /**
@@ -91,6 +92,8 @@ const props = withDefaults(
     showRomanization?: boolean;
     /** 是否显示逐词音译 @default true */
     showWordRomanization?: boolean;
+    /** 是否显示歌词行上的演唱者与唱段标签 @default true */
+    showAgentLabels?: boolean;
     /** 是否显示词内注音 @default false */
     showRuby?: boolean;
     /** 是否始终将背景行置于主行下方 @default false */
@@ -121,6 +124,7 @@ const props = withDefaults(
     showTranslation: true,
     showRomanization: true,
     showWordRomanization: true,
+    showAgentLabels: true,
     showRuby: DEFAULTS.showRuby,
     bgAlwaysBelow: DEFAULTS.bgAlwaysBelow,
     enableBalancedWrap: DEFAULTS.enableBalancedWrap,
@@ -138,13 +142,103 @@ interface Emits {
 
 const emit = defineEmits<Emits>();
 
+/** 带阶段/演唱者标签的展示歌词 */
+const labeledLyrics = computed(() => annotateAgentLabels(props.lyricLines, props.showAgentLabels));
+
+/** 标签注入需要访问的渲染器内部字段 */
+interface LyricRendererInternals {
+  /** 渲染器实际参与布局的行，含滚动预滚后的副本 */
+  lines: LyricDisplayLine[];
+  /** 与 lines 下标一一对应的行元素，背景行为 .lp-line-bg */
+  lineElements: HTMLElement[];
+  /** 重新测量所有行高度 */
+  measureLineHeights: () => void;
+  /** 按缓存行高重新计算布局 */
+  calculateLayout: (syncImmediate: boolean, noCascade?: boolean) => void;
+}
+
+/** 阶段标签的类名 */
+const AGENT_LABEL_CLASS = "lp-agent-label";
+
+/**
+ * 计算标签应使用的水平对齐
+ *
+ * 显式对齐设置直接跟随配置；auto 模式才读取行元素受样式影响后的对齐
+ * @param lineElement - 标签所属歌词行元素
+ * @param line - 歌词行
+ * @returns 标签的水平对齐
+ */
+const resolveLineLabelAlign = (
+  lineElement: HTMLElement,
+  line: LyricDisplayLine,
+): Exclude<LyricAlignment, "auto"> => {
+  if (props.alignment !== "auto") return props.alignment;
+  return resolveAgentLabelAlign(lineElement, line.isDuet);
+};
+
 const containerRef = ref<HTMLElement>();
 const bottomLineEl = ref<HTMLElement>();
 let renderer: LyricRenderer | null = null;
+/** 监听渲染器重建行 DOM 的观察器 */
+let lineObserver: MutationObserver | null = null;
 /** 冻结状态标志 */
 let isFrozen = false;
 /** 冻结期间收到的待应用歌词（父容器 display:none 时无法测量，需延迟） */
-let pendingLyrics: LyricLine[] | null = null;
+let pendingLyrics: LyricDisplayLine[] | null = null;
+
+/**
+ * 把阶段/演唱者标签注入行元素并同步行高
+ *
+ * 标签作为 .lp-line 的流式子元素，高度变化后需要主动重测，
+ * 否则布局仍使用注入前缓存的行高
+ */
+const syncLineLabels = (): void => {
+  if (!renderer) return;
+  const internals = renderer as unknown as LyricRendererInternals;
+  const { lines, lineElements } = internals;
+  let changed = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const lineElement = lineElements[index];
+    if (!line || !lineElement || line.isBG) continue;
+    const text = line.agentLabel?.trim() ?? "";
+    const firstChild = lineElement.firstElementChild;
+    let labelElement =
+      firstChild instanceof HTMLElement && firstChild.classList.contains(AGENT_LABEL_CLASS)
+        ? firstChild
+        : null;
+    if (!text) {
+      if (labelElement) {
+        labelElement.remove();
+        changed = true;
+      }
+      continue;
+    }
+    if (!labelElement) {
+      labelElement = document.createElement("div");
+      labelElement.className = `lp-sub ${AGENT_LABEL_CLASS}`;
+      lineElement.prepend(labelElement);
+      changed = true;
+    }
+    if (labelElement.textContent !== text) {
+      labelElement.textContent = text;
+      changed = true;
+    }
+    const duet = String(Boolean(line.isDuet));
+    if (labelElement.dataset.duet !== duet) {
+      labelElement.dataset.duet = duet;
+      changed = true;
+    }
+    const textAlign = resolveLineLabelAlign(lineElement, line);
+    if (labelElement.style.textAlign !== textAlign) {
+      labelElement.style.textAlign = textAlign;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  internals.measureLineHeights();
+  internals.calculateLayout(false);
+};
 
 /**
  * 推送当前播放时间，驱动歌词滚动与逐字高亮
@@ -165,6 +259,7 @@ const resume = () => {
   // 应用冻结期间缓冲的歌词变更
   if (pendingLyrics) {
     renderer?.setLyrics(pendingLyrics);
+    syncLineLabels();
     pendingLyrics = null;
   }
   renderer?.resume();
@@ -178,7 +273,12 @@ const handleLineClick = (timeMs: number) => {
 
 onMounted(async () => {
   if (!containerRef.value) return;
-  const { lyricLines: _lyricLines, initialTime: _initialTime, ...config } = props;
+  const {
+    lyricLines: _lyricLines,
+    initialTime: _initialTime,
+    showAgentLabels: _showAgentLabels,
+    ...config
+  } = props;
   renderer = new LyricRenderer(containerRef.value, {
     ...config,
     springConfig: props.springConfig ?? {},
@@ -188,8 +288,11 @@ onMounted(async () => {
     renderer.setCurrentTime(props.initialTime);
   }
   if (props.lyricLines.length > 0) {
-    renderer.setLyrics(props.lyricLines);
+    renderer.setLyrics(labeledLyrics.value);
+    syncLineLabels();
   }
+  lineObserver = new MutationObserver(() => syncLineLabels());
+  lineObserver.observe(containerRef.value, { childList: true, subtree: true });
   bottomLineEl.value = renderer.getBottomLineElement();
   const current = renderer;
   await nextTick();
@@ -200,6 +303,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  lineObserver?.disconnect();
+  lineObserver = null;
   renderer?.dispose();
   renderer = null;
 });
@@ -207,13 +312,14 @@ onUnmounted(() => {
 /** 更新歌词数据 */
 const updateLyrics = (): void => {
   if (isFrozen) {
-    pendingLyrics = props.lyricLines;
+    pendingLyrics = labeledLyrics.value;
   } else {
-    renderer?.setLyrics(props.lyricLines);
+    renderer?.setLyrics(labeledLyrics.value);
+    syncLineLabels();
   }
 };
 
-watch(() => props.lyricLines, updateLyrics);
+watch(labeledLyrics, updateLyrics);
 
 watch(
   () => props.playing,
@@ -232,7 +338,10 @@ watch(
 
 watch(
   () => props.alignment,
-  (v) => renderer?.setConfig({ alignment: v }),
+  (v) => {
+    renderer?.setConfig({ alignment: v });
+    syncLineLabels();
+  },
 );
 
 watch(
@@ -343,3 +452,14 @@ watch(
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+:deep(.lp-agent-label) {
+  box-sizing: border-box;
+  width: 100%;
+  font-size: 0.65em;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  pointer-events: none;
+}
+</style>

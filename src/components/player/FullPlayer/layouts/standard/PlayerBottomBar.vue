@@ -8,6 +8,7 @@ import { useDownload, buildDownloadQualityItems } from "@/composables/useDownloa
 import { usePlaylistPicker } from "@/composables/usePlaylistPicker";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { useProgressLyric } from "@/composables/useProgressLyric";
+import { useSongMarkers } from "@/composables/useSongMarkers";
 import * as player from "@/core/player";
 import { setPlayerExpanded } from "@/services/playerTransition";
 import { useFullPlayer } from "../../context";
@@ -24,6 +25,8 @@ const { immersive, onBarEnter, onBarLeave } = useFullPlayer();
 
 const { timeDisplay, toggleTimeFormat } = useTimeFormat();
 const { snapToNearestLyric } = useProgressLyric();
+
+const songMarkers = useSongMarkers();
 
 /** 加载中的歌曲使用队列当前项兜底 */
 const displayTrack = computed(() => media.track ?? status.currentTrack);
@@ -46,8 +49,14 @@ const onDownloadSelect = (key: string): void => {
   void enqueueDownload(displayTrack.value, key ? { quality: key as QualityLevel } : {});
 };
 
+/** 拖拽结束后吸附歌词并跳转 */
 const onSeekDragEnd = (value: number): void => {
   player.seek(snapToNearestLyric(value));
+};
+
+/** 键盘激活唱段刻度时精确跳转，跳过歌词吸附 */
+const onMarkerSelect = (value: number): void => {
+  player.seek(value);
 };
 
 const {
@@ -209,9 +218,11 @@ const showComments = (): void => {
           :max="duration"
           :step="100"
           :always-show-thumb="false"
+          :markers="songMarkers"
           cover
           class="flex-1"
           @drag-end="onSeekDragEnd"
+          @marker-select="onMarkerSelect"
         />
         <span
           class="text-xs text-cover/50 tabular-nums min-w-9 text-center cursor-pointer px-1.5 py-0.5 rounded-md transition-colors hover:bg-cover/10"

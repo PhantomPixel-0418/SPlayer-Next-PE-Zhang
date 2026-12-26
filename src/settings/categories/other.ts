@@ -44,6 +44,18 @@ const otherCategory: SettingCategory = {
           binding: { store: "settings", path: "preset.showSubtitle" },
           defaultValue: true,
         },
+        {
+          key: "hideLyricAgentLabels",
+          type: "switch",
+          binding: { store: "settings", path: "preset.hideLyricAgentLabels" },
+          defaultValue: false,
+        },
+        {
+          key: "hideSongSectionMarkers",
+          type: "switch",
+          binding: { store: "settings", path: "preset.hideSongSectionMarkers" },
+          defaultValue: false,
+        },
       ],
     },
   ],

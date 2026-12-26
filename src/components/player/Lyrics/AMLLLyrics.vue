@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LyricLine } from "lyric-kit";
+import type { LyricDisplayLine, LyricLine } from "@shared/types/lyrics";
 
 import {
   LyricPlayer as CoreLyricPlayer,
@@ -8,12 +8,13 @@ import {
 import { useSettingsStore } from "@/stores/settings";
 import { useStatusStore } from "@/stores/status";
 import { getCurrentTime } from "@/services/playback";
+import { annotateAgentLabels, resolveAgentLabelAlign } from "@/utils/lyric/agentLabels";
 import "@applemusic-like-lyrics/core/style.css";
 
 const props = withDefaults(
   defineProps<{
     /** 歌词行数据数组 */
-    lyricLines: LyricLine[];
+    lyricLines: LyricDisplayLine[];
     /** 是否正在播放（默认 true） */
     playing?: boolean;
     /** 激活行在容器中的对齐位置 [0 ~ 1] */
@@ -32,6 +33,8 @@ const props = withDefaults(
     showRomanization?: boolean;
     /** 是否显示逐词音译 */
     showWordRomanization?: boolean;
+    /** 是否显示歌词行上的演唱者与唱段标签 */
+    showAgentLabels?: boolean;
     /** 是否始终将背景行置于主行下方 */
     bgAlwaysBelow?: boolean;
     /** 挂载时的初始播放时间（毫秒） */
@@ -49,6 +52,7 @@ const props = withDefaults(
     showRuby: true,
     showRomanization: true,
     showWordRomanization: true,
+    showAgentLabels: true,
     bgAlwaysBelow: false,
     initialTime: 0,
   },
@@ -80,7 +84,7 @@ const contentVisible = ref(false);
 // 父组件的冻结标志
 const isFrozen = ref(false);
 // 冻结期间缓存的待应用歌词
-let pendingLyrics: LyricLine[] | null = null;
+let pendingLyrics: LyricDisplayLine[] | null = null;
 // 页面隐藏状态的响应式跟踪
 const isPageHidden = ref(false);
 // 之前隐藏的标记，用于检测从隐藏恢复的时刻
@@ -92,7 +96,7 @@ const nextFrame = (): Promise<void> =>
 // 处理多语言显隐及音译偏好的本地高效清洗
 const processedLyrics = computed(() => {
   if (!props.lyricLines) return [];
-  return props.lyricLines.map((line) => {
+  const lines = props.lyricLines.map((line) => {
     const hasWordRoman = line.words.some((w) => Boolean(w.romanWord?.trim()));
     const showWordRomanForLine = props.showWordRomanization && hasWordRoman;
     const showLineRomanForLine = props.showRomanization && !showWordRomanForLine;
@@ -115,6 +119,7 @@ const processedLyrics = computed(() => {
     }
     return newLine;
   });
+  return annotateAgentLabels(lines, props.showAgentLabels);
 });
 
 // 行点击事件回调
@@ -145,6 +150,39 @@ const processLyricLanguage = (player = playerRef.value) => {
         else lyricMainLineElement.removeAttribute("lang");
       }
     }
+  }
+};
+
+/** AMLL 分组上方阶段标签的类名 */
+const AGENT_LABEL_CLASS = "splayer-lyric-agent-label";
+
+/**
+ * 把阶段/演唱者标签同步到 AMLL 分组元素
+ *
+ * 标签作为分组首个子元素参与布局，分组尺寸变化会经 ResizeObserver 触发行高重算
+ * @param player - 目标播放器实例，缺省使用当前实例
+ */
+const applyAgentLabels = (player = playerRef.value): void => {
+  const groups = player?.currentLyricGroups;
+  if (!Array.isArray(groups)) return;
+  for (const group of groups) {
+    const groupElement = group.getElement();
+    if (!groupElement) continue;
+    const line = group.mainLine.getLine() as LyricDisplayLine;
+    const text = line.agentLabel?.trim() ?? "";
+    const existing = groupElement.querySelector<HTMLElement>(`.${AGENT_LABEL_CLASS}`);
+    if (!text) {
+      existing?.remove();
+      continue;
+    }
+    const labelElement = existing ?? document.createElement("div");
+    if (!existing) {
+      labelElement.className = AGENT_LABEL_CLASS;
+      groupElement.prepend(labelElement);
+    }
+    if (labelElement.textContent !== text) labelElement.textContent = text;
+    labelElement.dataset.duet = String(Boolean(line.isDuet));
+    labelElement.style.textAlign = resolveAgentLabelAlign(group.mainLine.getElement(), line.isDuet);
   }
 };
 
@@ -241,6 +279,7 @@ onMounted(async () => {
   player.setCurrentTime(currentTime, true);
   player.update(0);
   processLyricLanguage(player);
+  applyAgentLabels(player);
   initialized.value = true;
   contentVisible.value = true;
   emit("ready");
@@ -311,6 +350,7 @@ watch(processedLyrics, (newLyrics) => {
     const currentTime = getTimelineTime();
     playerRef.value.setLyricLines(newLyrics, currentTime);
     processLyricLanguage();
+    applyAgentLabels();
   }
 });
 
@@ -326,8 +366,9 @@ watch(
   (options) => {
     if (!playerRef.value) return;
     playerRef.value.setOptimizeOptions(options);
-    if (processedLyrics.value.length > 0 && !isFrozen.value) {
+    if (processedLyrics.value.length > 0) {
       processLyricLanguage();
+      applyAgentLabels();
     }
   },
   { deep: true },
@@ -353,8 +394,11 @@ const resume = () => {
     const currentTime = getTimelineTime();
     playerRef.value?.setLyricLines(pendingLyrics, currentTime);
     processLyricLanguage();
+    applyAgentLabels();
     pendingLyrics = null;
   }
+  // 冻结期间优化配置变更可能已重建分组，恢复时补齐标签
+  applyAgentLabels();
   isFrozen.value = false;
 };
 
@@ -388,6 +432,21 @@ defineExpose({
 
 .amll-lyrics-container.is-visible {
   opacity: 1;
+}
+
+:deep(.splayer-lyric-agent-label) {
+  box-sizing: border-box;
+  flex: none;
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.65em;
+  line-height: 1.5em;
+  opacity: 0.3;
+  white-space: normal;
+  pointer-events: none;
 }
 
 :deep(.amll-lyric-player) {

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { LyricLine } from "lyric-kit";
+import type { LyricDisplayLine } from "@shared/types/lyrics";
 
 import { useSettingsStore } from "@/stores/settings";
 
 const props = withDefaults(
   defineProps<{
     /** 歌词行数据数组 */
-    lyricLines: LyricLine[];
+    lyricLines: LyricDisplayLine[];
     /** 初始播放时间（毫秒） */
     initialTime?: number;
     /** 是否正在播放 */
@@ -79,6 +79,7 @@ defineExpose({
     :show-ruby="settings.lyric.showRuby"
     :show-romanization="settings.lyric.showRomanization"
     :show-word-romanization="settings.lyric.showWordRomanization"
+    :show-agent-labels="!settings.preset.hideLyricAgentLabels"
     :bg-always-below="settings.lyric.bgAlwaysBelow"
     :time-provider="props.timeProvider"
     @seek="emit('seek', $event)"
@@ -113,6 +114,7 @@ defineExpose({
     :show-ruby="settings.lyric.showRuby"
     :show-romanization="settings.lyric.showRomanization"
     :show-word-romanization="settings.lyric.showWordRomanization"
+    :show-agent-labels="!settings.preset.hideLyricAgentLabels"
     @seek="emit('seek', $event)"
     @ready="emit('ready')"
   >

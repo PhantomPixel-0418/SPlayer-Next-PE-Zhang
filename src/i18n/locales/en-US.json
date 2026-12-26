@@ -1046,6 +1046,14 @@
       "label": "Show Subtitle",
       "description": "Show alias and other subtitle info in song list"
     },
+    "hideLyricAgentLabels": {
+      "label": "Hide Lyric Singer and Section Labels",
+      "description": "Don't show singer and section labels above lyric lines"
+    },
+    "hideSongSectionMarkers": {
+      "label": "Hide Progress Bar Section Markers",
+      "description": "Don't show song section ticks and hover tips on progress bars"
+    },
     "rememberLastTrack": {
       "label": "Remember Progress",
       "description": "Restore playback position on startup"

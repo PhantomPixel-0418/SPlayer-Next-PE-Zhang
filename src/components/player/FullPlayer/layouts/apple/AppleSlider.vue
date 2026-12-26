@@ -7,6 +7,10 @@
  * 松手后由弹簧归位。
  */
 
+import { useSliderMarkers } from "@/composables/useSliderMarkers";
+import { getMarkerAriaLabel, type SliderMarker } from "@/components/ui/sliderMarker";
+import SliderMarkerTip from "@/components/ui/SliderMarkerTip.vue";
+
 export interface AppleSliderProps {
   /** 当前值 */
   modelValue: number;
@@ -22,6 +26,8 @@ export interface AppleSliderProps {
   changeOnDrag?: boolean;
   /** 过渡光晕 */
   glow?: boolean;
+  /** 轨道吸附点，悬停显示唱段详情 */
+  markers?: SliderMarker[];
 }
 
 const props = withDefaults(defineProps<AppleSliderProps>(), {
@@ -31,11 +37,14 @@ const props = withDefaults(defineProps<AppleSliderProps>(), {
   active: true,
   changeOnDrag: false,
   glow: false,
+  markers: undefined,
 });
 
 const emit = defineEmits<{
   /** 值变化：拖拽中（changeOnDrag）或松手时派发 */
   change: [value: number];
+  /** 键盘精确激活吸附点，父组件应直接跳转而不做歌词吸附 */
+  markerSelect: [value: number];
 }>();
 
 /** 回弹最大位移（px），与 AMLL 一致 */
@@ -50,7 +59,31 @@ const fillRef = ref<HTMLElement>();
 
 const hovering = ref(false);
 const dragging = ref(false);
-const expanded = computed(() => hovering.value || dragging.value);
+const focused = ref(false);
+const expanded = computed(() => hovering.value || dragging.value || focused.value);
+
+/** 吸附点提示组件引用 */
+const markerTipRef = ref<InstanceType<typeof SliderMarkerTip>>();
+const {
+  hoveredMarker,
+  setHoveredMarker,
+  clearHoveredMarker,
+  setFocusedMarker,
+  clearFocusedMarker,
+  markerKey,
+  markerPercent,
+  markerLeft,
+  markerTipVisible,
+  markerTipShift,
+} = useSliderMarkers({
+  markers: () => props.markers,
+  min: () => props.min,
+  max: () => props.max,
+  trackRef,
+  anchorRef: rootRef,
+  tipRef: () => markerTipRef.value?.getElement(),
+  tipEnabled: () => expanded.value && !dragging.value,
+});
 
 /** 内部时间/值，拖拽和自走时以它为准 */
 let localValue = props.modelValue;
@@ -130,6 +163,40 @@ const valueFromClientX = (clientX: number): number => {
   return props.min + ratio * (props.max - props.min);
 };
 
+const onPointerLeave = (): void => {
+  hovering.value = false;
+  clearHoveredMarker();
+};
+
+/** 键盘焦点进入滑块时展开刻度 */
+const onFocusIn = (): void => {
+  focused.value = true;
+};
+
+/**
+ * 焦点离开滑块或移到内部其它元素时更新展开状态
+ * @param event - 焦点事件
+ */
+const onFocusOut = (event: FocusEvent): void => {
+  const next = event.relatedTarget as Node | null;
+  if (rootRef.value && next && rootRef.value.contains(next)) return;
+  focused.value = false;
+  clearFocusedMarker();
+};
+
+/**
+ * 键盘激活吸附点时按精确值跳转，绕过普通拖拽的歌词吸附
+ * @param marker - 目标吸附点
+ * @param event - 点击事件，仅处理键盘触发的无指针点击
+ */
+const onMarkerActivate = (marker: SliderMarker, event: MouseEvent): void => {
+  if (event.detail !== 0) return;
+  const value = Math.max(props.min, Math.min(props.max, marker.value));
+  localValue = value;
+  applyProgress(value);
+  emit("markerSelect", value);
+};
+
 const onPointerDown = (e: PointerEvent): void => {
   e.preventDefault();
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -178,7 +245,9 @@ watch(
   { immediate: true },
 );
 
-onMounted(() => applyProgress(localValue));
+onMounted(() => {
+  applyProgress(localValue);
+});
 
 onBeforeUnmount(() => {
   stopProgress();
@@ -196,15 +265,42 @@ onBeforeUnmount(() => {
     :aria-valuemax="max"
     :aria-valuenow="modelValue"
     @pointerenter="hovering = true"
-    @pointerleave="hovering = false"
+    @pointerleave="onPointerLeave"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
     @pointercancel="onPointerUp"
+    @focusin="onFocusIn"
+    @focusout="onFocusOut"
   >
     <div ref="trackRef" class="apple-slider-track" :class="{ 'is-expanded': expanded }">
       <div ref="fillRef" class="apple-slider-fill" />
     </div>
+    <div v-if="markers?.length" class="apple-slider-markers" :class="{ 'is-expanded': expanded }">
+      <button
+        v-for="(marker, index) in markers"
+        :key="markerKey(marker, index)"
+        type="button"
+        class="apple-slider-marker"
+        :aria-label="getMarkerAriaLabel(marker)"
+        :style="{ left: markerLeft(marker.value) }"
+        @pointerenter.stop="setHoveredMarker(marker, index)"
+        @pointerleave.stop="clearHoveredMarker()"
+        @focus="setFocusedMarker(marker, index)"
+        @blur="clearFocusedMarker()"
+        @click="onMarkerActivate(marker, $event)"
+      >
+        <span class="apple-slider-marker-tick" />
+      </button>
+    </div>
+    <SliderMarkerTip
+      v-if="markerTipVisible && hoveredMarker"
+      ref="markerTipRef"
+      :marker="hoveredMarker"
+      :percent="markerPercent(hoveredMarker.value)"
+      :shift="markerTipShift"
+      class="apple-slider-marker-tip"
+    />
   </div>
 </template>
 
@@ -239,6 +335,76 @@ onBeforeUnmount(() => {
   background: rgb(var(--s-cover));
   transform: scaleX(0);
   transform-origin: left center;
+}
+
+.apple-slider-markers {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 24px;
+  translate: 0 -50%;
+  pointer-events: none;
+}
+
+.apple-slider-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  pointer-events: none;
+  cursor: default;
+}
+
+.apple-slider-markers.is-expanded .apple-slider-marker {
+  pointer-events: auto;
+}
+
+.apple-slider-marker:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 0.9);
+  outline-offset: -2px;
+  border-radius: 9999px;
+}
+
+.apple-slider-marker-tick {
+  width: 2px;
+  height: 7px;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 0.78);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.22);
+  opacity: 0;
+  transform: scaleY(0);
+  transform-origin: center;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1.2, 0.36, 1),
+    opacity 0.18s ease,
+    height 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.apple-slider-markers.is-expanded .apple-slider-marker-tick {
+  opacity: 1;
+  transform: scaleY(1);
+  transition-delay: 0.04s;
+}
+
+.apple-slider-marker:hover .apple-slider-marker-tick,
+.apple-slider-marker:focus-visible .apple-slider-marker-tick {
+  background: rgb(255 255 255 / 0.95);
+}
+
+.apple-slider-marker-tip {
+  z-index: 10;
 }
 
 .apple-slider.is-glowing .apple-slider-track {

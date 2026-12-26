@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { useSliderMarkers } from "@/composables/useSliderMarkers";
+import { computeHorizontalShift } from "./floating";
+import { getMarkerAriaLabel, type SliderMarker } from "./sliderMarker";
+import SliderMarkerTip from "./SliderMarkerTip.vue";
+
 export interface SSliderProps {
   /** 当前值 */
   modelValue?: number;
@@ -28,6 +33,8 @@ export interface SSliderProps {
   hideThumb?: boolean;
   /** 刻度标记：{ 值: 标签 } */
   marks?: Record<number, string>;
+  /** 轨道吸附点，悬停显示唱段详情 */
+  markers?: SliderMarker[];
   /** 垂直方向 */
   vertical?: boolean;
   /** 中心填充 */
@@ -53,6 +60,7 @@ const props = withDefaults(defineProps<SSliderProps>(), {
   hoverTrackHeight: undefined,
   hideThumb: false,
   marks: undefined,
+  markers: undefined,
   vertical: false,
   centerFill: false,
   cover: false,
@@ -67,36 +75,14 @@ const emit = defineEmits<{
   dragStart: [value: number];
   /** 拖拽结束 */
   dragEnd: [value: number];
+  /** 键盘精确激活吸附点，父组件应直接跳转而不做歌词吸附 */
+  markerSelect: [value: number];
 }>();
 
 const slots = defineSlots<{
   /** 自定义 popover 内容，参数为当前值 */
   popover?(props: { value: number }): unknown;
 }>();
-
-interface PopoverShiftOptions {
-  anchorX: number;
-  contentWidth: number;
-  viewportWidth: number;
-  padding: number;
-}
-
-/** 计算水平 popover 为留在视口内需要偏移的距离 */
-const computePopoverShift = ({
-  anchorX,
-  contentWidth,
-  viewportWidth,
-  padding,
-}: PopoverShiftOptions): number => {
-  const left = anchorX - contentWidth / 2;
-  const right = anchorX + contentWidth / 2;
-  const minLeft = padding;
-  const maxRight = viewportWidth - padding;
-
-  if (left < minLeft) return minLeft - left;
-  if (right > maxRight) return maxRight - right;
-  return 0;
-};
 
 /** 轨道 DOM 引用 */
 const trackRef = ref<HTMLElement>();
@@ -112,6 +98,30 @@ const isHovering = ref(false);
 const isThumbHovering = ref(false);
 /** 拖拽过程中的临时值（松手前不同步给父组件） */
 const dragValue = ref(props.modelValue);
+
+/** 吸附点提示组件引用 */
+const markerTipRef = ref<InstanceType<typeof SliderMarkerTip>>();
+const {
+  hoveredMarker,
+  setHoveredMarker,
+  clearHoveredMarker,
+  setFocusedMarker,
+  clearFocusedMarker,
+  markerKey,
+  markerPercent,
+  markerLeft,
+  markerTipVisible,
+  markerTipShift,
+} = useSliderMarkers({
+  markers: () => props.markers,
+  min: () => props.min,
+  max: () => props.max,
+  trackRef,
+  anchorRef: sliderRef,
+  tipRef: () => markerTipRef.value?.getElement(),
+  tipEnabled: () => !props.vertical && !isDragging.value,
+});
+
 /** popover 为避免贴边溢出的水平修正量 */
 const popoverShift = ref(0);
 let popoverFrame = 0;
@@ -184,6 +194,19 @@ const onMarkClick = (value: number): void => {
   emit("update:modelValue", value);
 };
 
+/**
+ * 键盘激活吸附点时按精确值提交，绕过普通拖拽的歌词吸附
+ * @param marker - 目标吸附点
+ * @param event - 点击事件，仅处理键盘触发的无指针点击
+ */
+const onMarkerActivate = (marker: SliderMarker, event: MouseEvent): void => {
+  if (event.detail !== 0 || props.disabled) return;
+  const value = Math.max(props.min, Math.min(props.max, marker.value));
+  dragValue.value = value;
+  emit("update:modelValue", value);
+  emit("markerSelect", value);
+};
+
 /** popover 是否可见（拖拽点 hover 或拖拽中） */
 const popoverVisible = computed(
   () => props.showPopover && (isThumbHovering.value || isDragging.value),
@@ -204,7 +227,7 @@ const updatePopoverShift = (): void => {
     if (!slider || !content) return;
 
     const rect = slider.getBoundingClientRect();
-    popoverShift.value = computePopoverShift({
+    popoverShift.value = computeHorizontalShift({
       anchorX: rect.left + popoverAnchorOffset(rect.width),
       contentWidth: content.offsetWidth,
       viewportWidth: window.innerWidth,
@@ -329,6 +352,23 @@ const onPointerUp = (): void => {
           "
         />
       </div>
+      <div v-if="markers?.length" class="s-slider-markers absolute inset-0 z-10">
+        <button
+          v-for="(marker, index) in markers"
+          :key="markerKey(marker, index)"
+          type="button"
+          class="s-slider-marker"
+          :aria-label="getMarkerAriaLabel(marker)"
+          :style="{ left: markerLeft(marker.value) }"
+          @pointerenter="setHoveredMarker(marker, index)"
+          @pointerleave="clearHoveredMarker()"
+          @focus="setFocusedMarker(marker, index)"
+          @blur="clearFocusedMarker()"
+          @click="onMarkerActivate(marker, $event)"
+        >
+          <span class="s-slider-marker-tick" />
+        </button>
+      </div>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
@@ -406,6 +446,16 @@ const onPointerUp = (): void => {
         @mouseleave="isThumbHovering = false"
       />
     </div>
+
+    <!-- 吸附点详情 -->
+    <SliderMarkerTip
+      v-if="markerTipVisible && hoveredMarker"
+      ref="markerTipRef"
+      :marker="hoveredMarker"
+      :percent="markerPercent(hoveredMarker.value)"
+      :shift="markerTipShift"
+      class="s-slider-marker-tip z-30"
+    />
 
     <!-- 刻度标记（仅水平） -->
     <div v-if="marks && !vertical" class="relative w-full mt-1.5" :style="{ height: '18px' }">
@@ -502,6 +552,63 @@ const onPointerUp = (): void => {
     @media (prefers-reduced-motion: reduce) {
       animation: none;
     }
+  }
+}
+
+.s-slider-markers {
+  pointer-events: none;
+}
+
+.s-slider-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.s-slider-marker:focus-visible {
+  outline: 2px solid rgb(var(--s-primary));
+  outline-offset: -2px;
+  border-radius: 9999px;
+}
+
+.s-slider--cover .s-slider-marker:focus-visible {
+  outline-color: rgb(var(--s-cover));
+}
+
+.s-slider-marker-tick {
+  width: 2px;
+  height: 7px;
+  border-radius: 9999px;
+  background: rgb(var(--s-on-surface) / 0.38);
+  transition:
+    height 0.16s ease,
+    background-color 0.16s ease;
+
+  .s-slider--cover & {
+    background: rgb(255 255 255 / 0.78);
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.22);
+  }
+}
+
+.s-slider-marker:hover .s-slider-marker-tick,
+.s-slider-marker:focus-visible .s-slider-marker-tick {
+  background: rgb(var(--s-on-surface) / 0.72);
+
+  .s-slider--cover & {
+    background: rgb(255 255 255 / 0.95);
   }
 }
 

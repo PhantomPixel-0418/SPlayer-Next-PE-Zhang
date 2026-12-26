@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { LyricLine } from "lyric-kit";
 import type { LyricData } from "@shared/types/lyrics";
 import type { Track } from "@shared/types/player";
 
@@ -95,5 +96,103 @@ describe("交接后的歌词窗口锚点", () => {
       offsetMs: 150,
     });
     off();
+  });
+
+  it("对外歌词快照只保留公开字段", async () => {
+    const service = await import("./nowPlaying");
+    const listener = vi.fn();
+    const off = service.onLyricChange(listener);
+    const line = {
+      id: "line-1",
+      language: "ja",
+      words: [
+        {
+          word: "海",
+          startTime: 0,
+          endTime: 500,
+          romanWord: "umi",
+          obscene: false,
+          emptyBeat: 2,
+          ruby: [{ word: "うみ", startTime: 0, endTime: 500, extraRuby: "drop" }],
+          extraWord: "drop",
+        },
+      ],
+      translatedLyric: "Sea",
+      romanLyric: "umi",
+      startTime: 0,
+      endTime: 1000,
+      isBG: false,
+      isDuet: true,
+      agentId: "v1",
+      songPart: "Verse 1",
+      blockIndex: 2,
+      agentName: "Mio",
+      agentLabel: "Mio · Verse 1",
+      extraLine: "drop",
+    } as unknown as LyricLine;
+
+    service.update({ id: "track-lyric" } as Track, [line], null);
+
+    const lyric = service.lyricSnapshot().lyric as unknown as Array<Record<string, unknown>>;
+    expect(lyric).toHaveLength(1);
+    expect(lyric[0]).not.toHaveProperty("agentName");
+    expect(lyric[0]).not.toHaveProperty("agentLabel");
+    expect(lyric[0]).not.toHaveProperty("extraLine");
+    expect(lyric[0]).toMatchObject({
+      id: "line-1",
+      language: "ja",
+      translatedLyric: "Sea",
+      romanLyric: "umi",
+      agentId: "v1",
+      songPart: "Verse 1",
+      blockIndex: 2,
+      isDuet: true,
+    });
+
+    const words = lyric[0].words as Array<Record<string, unknown>>;
+    expect(words[0]).not.toHaveProperty("extraWord");
+    expect(words[0]).toMatchObject({
+      word: "海",
+      romanWord: "umi",
+      obscene: false,
+      emptyBeat: 2,
+    });
+    expect(words[0].ruby).toEqual([{ word: "うみ", startTime: 0, endTime: 500 }]);
+
+    expect(service.snapshot().lyric).toEqual(lyric);
+    const payload = listener.mock.calls.at(-1)?.[0] as {
+      lyric?: Array<Record<string, unknown>>;
+    };
+    expect(payload.lyric?.[0]).not.toHaveProperty("agentName");
+    expect(payload.lyric?.[0]).not.toHaveProperty("agentLabel");
+    off();
+  });
+
+  it("歌词快照转换失败时保留上一份完整状态且不广播", async () => {
+    const service = await import("./nowPlaying");
+    const trackListener = vi.fn();
+    const lyricListener = vi.fn();
+    const offTrack = service.onTrackChange(trackListener);
+    const offLyric = service.onLyricChange(lyricListener);
+    const previousTrack = { id: "stable" } as Track;
+    const previousSource: NonNullable<LyricData> = {
+      source: "online",
+      format: "ttml",
+      platform: "netease",
+    };
+    service.update(previousTrack, [], previousSource);
+    trackListener.mockClear();
+    lyricListener.mockClear();
+
+    const brokenLine = { words: null } as unknown as LyricLine;
+    expect(() => service.update({ id: "next" } as Track, [brokenLine], null)).toThrow(TypeError);
+    const snapshot = service.snapshot();
+    expect(snapshot.track).toBe(previousTrack);
+    expect(snapshot.lyric).toEqual([]);
+    expect(snapshot.source).toBe(previousSource);
+    expect(trackListener).not.toHaveBeenCalled();
+    expect(lyricListener).not.toHaveBeenCalled();
+    offTrack();
+    offLyric();
   });
 });
