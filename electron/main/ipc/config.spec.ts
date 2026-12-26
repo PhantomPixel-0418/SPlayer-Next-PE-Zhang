@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   sync: vi.fn(),
 }));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getPath: () => "" },
+  app: { isPackaged: false, getPath: () => "", once: vi.fn() },
   dialog: {},
   ipcMain: {
     handle: (name: string, handler: (...args: unknown[]) => unknown) =>
@@ -38,7 +38,7 @@ vi.mock("@main/services/updater", () => ({
 }));
 vi.mock("@main/utils/logger", () => ({ systemLog: {} }));
 vi.mock("@main/utils/powerBlocker", () => ({ refreshPowerBlocker: vi.fn() }));
-vi.mock("@main/utils/config", () => ({ isWin: true }));
+vi.mock("@main/utils/config", () => ({ isWin: true, getSongCacheDir: () => "" }));
 vi.mock("@main/utils/broadcast", () => ({}));
 vi.mock("@main/services/media", () => ({}));
 vi.mock("@main/services/lastfm", () => ({}));
@@ -48,6 +48,7 @@ vi.mock("@main/server", () => ({}));
 vi.mock("@main/services/mcp/http", () => ({}));
 vi.mock("@main/services/orpheus", () => ({}));
 vi.mock("@main/services/thumbnail", () => ({}));
+vi.mock("./vocalBalance", () => ({ syncVocalSettings: vi.fn() }));
 
 import { registerConfigIpc } from "./config";
 

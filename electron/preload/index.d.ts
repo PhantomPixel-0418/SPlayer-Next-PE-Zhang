@@ -34,6 +34,7 @@ import { AiModelApi } from "@shared/types/ai";
 import { PlaylistApi } from "@shared/types/playlist";
 import { OpenccApi } from "@shared/types/opencc";
 import type { AutoMixApi } from "@shared/types/automix";
+import type { VocalBalanceApi } from "@shared/types/vocalBalance";
 
 declare global {
   interface Window {
@@ -42,6 +43,7 @@ declare global {
       config: ConfigApi;
       player: PlayerApi;
       automix: AutoMixApi;
+      vocalBalance: VocalBalanceApi;
       system: {
         installType: "nsis" | "portable" | "appx" | "dmg" | "appimage";
         platform: NodeJS.Platform;

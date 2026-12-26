@@ -89,8 +89,19 @@ export const useHomeDiscover = () => {
         getRecommendedMvs().then((items) => items.map(videoToCoverItem)),
       ),
     ]);
-    cache = { at: Date.now(), loggedIn, recommend, radar, artists: artistList, albums, mvs };
-    apply(cache);
+    const next: DiscoverCache = {
+      at: Date.now(),
+      loggedIn,
+      recommend,
+      radar,
+      artists: artistList,
+      albums,
+      mvs,
+    };
+    if (recommend.length || radar.length || artistList.length || albums.length || mvs.length) {
+      cache = next;
+    }
+    apply(next);
   };
 
   // 登录态变化

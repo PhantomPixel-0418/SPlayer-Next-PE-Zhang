@@ -20,7 +20,6 @@ import { cookieObjToString, cookieToJson } from "./cookie";
 import * as encrypt from "./crypto";
 import { getAnonymousToken, getDeviceId } from "./device";
 import { ensureXeapiKey, getXeapiSession, updateXeapiSession } from "./xeapi";
-import { getAntiCheatTokenV3 } from "./checktoken";
 import { fetchWithProxy } from "@main/utils/proxy";
 import { NeteaseRequestError, type RequestResponse } from "./response";
 import { requestWithWebClient } from "./webClient";
@@ -42,8 +41,6 @@ export interface RequestOptions {
   ip?: string;
   /** 是否让服务端加密响应体（仅 weapi/eapi 有效） */
   e_r?: boolean;
-  /** 强制附加 anti-cheat token（如 "v3"） */
-  checkToken?: string | boolean;
   /** 写入结果不明确时由调用方核对业务状态 */
   retry?: false;
   /** 使用隔离的匿名设备身份，不携带登录态与全局匿名凭据 */
@@ -166,6 +163,19 @@ const chooseUserAgent = (
 };
 
 /**
+ * 按客户端 os 标识匹配对应 User-Agent，避免请求头与声明平台冲突
+ * @param os - 归一化后的客户端 os 字段
+ * @returns 匹配的客户端 User-Agent
+ */
+const chooseApiUserAgent = (os: string): string => {
+  if (os === "osx") return OSX_USER_AGENT;
+  if (os === "pc") return chooseUserAgent("api", "pc");
+  if (os === "android") return chooseUserAgent("api", "android");
+  if (os === "linux") return chooseUserAgent("linuxapi", "linux");
+  return chooseUserAgent("api", "iphone");
+};
+
+/**
  * 构造并发送请求
  * @param uri - 接口路径，例如 `/api/w/login`；weapi 会自动替换前缀为 `/weapi/`
  * @param data - 业务参数（不含 cookie/csrf，请求层会自动注入）
@@ -191,7 +201,7 @@ export const createRequest = async (
 
   let crypto: CryptoMode | "" = options.crypto ?? "";
   if (crypto === "") crypto = "eapi";
-  if (options.anonymous && (crypto === "xeapi" || options.checkToken)) {
+  if (options.anonymous && crypto === "xeapi") {
     throw new Error("匿名隔离请求不支持 xeapi 或反作弊凭据");
   }
 
@@ -207,25 +217,21 @@ export const createRequest = async (
   );
   data.e_r = useER;
 
-  let antiCheatToken = "";
-  if (options.checkToken) {
-    antiCheatToken = await getAntiCheatTokenV3();
-  }
-
   let url = "";
   let xeapiGeneration: number | undefined;
   let encryptData: Record<string, string | number | boolean> | typeof data;
 
   switch (crypto) {
     case "weapi": {
-      headers["Referer"] = options.domain || DOMAIN;
+      const targetDomain = options.domain || DOMAIN;
+      headers["Origin"] = DOMAIN;
+      headers["Referer"] = targetDomain === DOMAIN ? `${DOMAIN}/st/webplayer` : `${DOMAIN}/`;
+      headers["x-music-web-os"] = "web3";
       headers["User-Agent"] = options.ua || chooseUserAgent("weapi");
       (data as Record<string, unknown>).csrf_token = csrfToken;
-      if (options.checkToken && antiCheatToken) {
-        headers["X-antiCheatToken"] = antiCheatToken;
-      }
       encryptData = encrypt.weapi(data);
-      url = (options.domain || DOMAIN) + "/weapi/" + uri.slice(5);
+      const queryStr = csrfToken ? `?csrf_token=${encodeURIComponent(csrfToken)}` : "";
+      url = `${targetDomain}/weapi/${uri.slice(5)}${queryStr}`;
       break;
     }
     case "linuxapi": {
@@ -256,9 +262,6 @@ export const createRequest = async (
       headers["x-sdeviceid"] = cookie.sDeviceId || cookie.deviceId;
       headers["x-buildver"] = xeapiBuildver;
       if (cookie.MUSIC_U) headers["x-music-u"] = cookie.MUSIC_U;
-      if (options.checkToken && antiCheatToken) {
-        headers["X-antiCheatToken"] = antiCheatToken;
-      }
       headers["Cookie"] = cookieObjToString({
         ...cookie,
         os: xeapiOs,
@@ -297,13 +300,8 @@ export const createRequest = async (
       if (cookie.MUSIC_U) header.MUSIC_U = cookie.MUSIC_U;
       if (cookie.MUSIC_A) header.MUSIC_A = cookie.MUSIC_A;
       if (crypto === "eapi" && cookie.NMTID) header.NMTID = cookie.NMTID;
-      if (options.checkToken && antiCheatToken) {
-        header["X-antiCheatToken"] = antiCheatToken;
-        headers["X-antiCheatToken"] = antiCheatToken;
-      }
       headers["Cookie"] = cookieObjToString(header);
-      headers["User-Agent"] =
-        options.ua || (cookie.os === "osx" ? OSX_USER_AGENT : chooseUserAgent("api", "iphone"));
+      headers["User-Agent"] = options.ua || chooseApiUserAgent(cookie.os);
 
       if (crypto === "eapi") {
         (data as Record<string, unknown>).header = header;

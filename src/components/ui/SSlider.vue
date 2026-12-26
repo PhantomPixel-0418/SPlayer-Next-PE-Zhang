@@ -35,6 +35,8 @@ export interface SSliderProps {
   marks?: Record<number, string>;
   /** 轨道吸附点，悬停显示唱段详情 */
   markers?: SliderMarker[];
+  /** 在水平轨道上显示 marks 对应的刻度点 */
+  dots?: boolean;
   /** 垂直方向 */
   vertical?: boolean;
   /** 中心填充 */
@@ -327,7 +329,7 @@ const onPointerUp = (): void => {
       />
       <!-- 中心刻度线（仅 centerFill 模式） -->
       <div
-        v-if="centerFill"
+        v-if="centerFill && !dots"
         class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-0.5 rounded-full bg-on-surface/20"
         :style="{ height: `${trackHeight + 6}px` }"
       />
@@ -369,6 +371,15 @@ const onPointerUp = (): void => {
           <span class="s-slider-marker-tick" />
         </button>
       </div>
+      <template v-if="dots">
+        <span
+          v-for="(_, key) in marks"
+          :key="key"
+          aria-hidden="true"
+          class="pointer-events-none absolute size-1.5 rounded-full -translate-x-1/2 bg-surface-bright border border-solid border-on-surface-variant/55"
+          :style="{ left: `clamp(0.1875rem, ${toPercent(Number(key))}%, calc(100% - 0.1875rem))` }"
+        />
+      </template>
       <div
         class="s-slider-thumb absolute rounded-full shadow-sm transition-[transform,opacity] duration-150"
         :class="[
@@ -462,7 +473,12 @@ const onPointerUp = (): void => {
       <span
         v-for="(label, key) in marks"
         :key="key"
-        class="absolute text-xs text-on-surface-variant/50 leading-none select-none whitespace-nowrap cursor-pointer hover:text-on-surface-variant/80 transition-colors"
+        class="absolute text-xs leading-none select-none whitespace-nowrap cursor-pointer transition-colors"
+        :class="
+          dots
+            ? 'text-on-surface-variant hover:text-primary'
+            : 'text-on-surface-variant/50 hover:text-on-surface-variant/80'
+        "
         :style="{
           left: `${toPercent(Number(key))}%`,
           translate:

@@ -60,6 +60,7 @@ import lyric_new from "./lyric_new";
 import cloud_lyric_get from "./cloud_lyric_get";
 
 import comment_music from "./comment_music";
+import comment_floor from "./comment_floor";
 import comment_hot from "./comment_hot";
 
 import song_detail from "./song_detail";
@@ -92,8 +93,6 @@ import playlist_name_update from "./playlist_name_update";
 import playlist_desc_update from "./playlist_desc_update";
 import playlist_order_update from "./playlist_order_update";
 import likelist from "./likelist";
-import like from "./like";
-import like_v1 from "./like_v1";
 import song_like from "./song_like";
 
 import album from "./album";
@@ -184,6 +183,7 @@ export const modules: Record<string, NeteaseModule> = {
   cloud_lyric_get,
 
   comment_music,
+  comment_floor,
   comment_hot,
 
   song_detail,
@@ -218,8 +218,6 @@ export const modules: Record<string, NeteaseModule> = {
   playlist_desc_update,
   playlist_order_update,
   likelist,
-  like,
-  like_v1,
   song_like,
 
   album,

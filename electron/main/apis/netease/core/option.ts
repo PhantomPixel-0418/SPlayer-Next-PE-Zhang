@@ -1,6 +1,7 @@
 /** 从业务参数中提取请求层配置 */
 
-import type { CryptoMode } from "./config";
+import { OS_MAP, type CryptoMode } from "./config";
+import { cookieToJson } from "./cookie";
 import type { RequestOptions } from "./request";
 
 /** 调用方传入的可选参数 */
@@ -21,8 +22,6 @@ export interface Query {
   e_r?: boolean;
   /** 自定义 Referer/域名覆盖 */
   domain?: string;
-  /** 强制附加 anti-cheat token */
-  checkToken?: string | boolean;
   /** 使用隔离的匿名设备身份，不携带登录态与全局匿名凭据 */
   anonymous?: boolean;
   /** 禁止请求层自动重试 */
@@ -35,14 +34,9 @@ export interface Query {
  * 创建请求 options
  * @param query - 调用方传入的可选参数
  * @param crypto - 加密方式
- * @param checkToken - 是否附加 anti-cheat token（如 "v3"）
  * @returns 请求 options
  */
-export const createOption = (
-  query: Query,
-  crypto: CryptoMode | "" = "",
-  checkToken: string | boolean = false,
-): RequestOptions => ({
+export const createOption = (query: Query, crypto: CryptoMode | "" = ""): RequestOptions => ({
   client: query.client,
   crypto: (query.crypto as CryptoMode | undefined) || crypto,
   cookie: query.cookie,
@@ -51,7 +45,6 @@ export const createOption = (
   ip: query.ip,
   e_r: query.e_r,
   domain: query.domain || "",
-  checkToken: query.checkToken || checkToken,
   anonymous: query.anonymous === true ? true : undefined,
   retry: query.retry === false ? false : undefined,
 });
@@ -66,3 +59,16 @@ export const createWebOption = (query: Query): RequestOptions => ({
   crypto: "weapi",
   client: "web",
 });
+
+/**
+ * 使用公共 Android 客户端标识创建 EAPI 请求选项
+ * @param query - 业务接口接收到的请求参数
+ * @returns 使用公共 Android 配置的 EAPI 请求选项
+ */
+export const createAndroidOption = (query: Query): RequestOptions => {
+  const session = typeof query.cookie === "string" ? cookieToJson(query.cookie) : query.cookie;
+  return {
+    ...createOption(query, "eapi"),
+    cookie: { ...session, ...OS_MAP.android },
+  };
+};

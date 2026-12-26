@@ -41,7 +41,6 @@ describe("听歌识曲模块", () => {
         realIP: "1.2.3.4",
         ip: "5.6.7.8",
         e_r: true,
-        checkToken: "v3",
       } satisfies Query,
       request as unknown as RequestFn,
     );
@@ -68,6 +67,5 @@ describe("听歌识曲模块", () => {
     expect(option.realIP).toBeUndefined();
     expect(option.ip).toBeUndefined();
     expect(option.e_r).toBeUndefined();
-    expect(option.checkToken).toBe(false);
   });
 });
