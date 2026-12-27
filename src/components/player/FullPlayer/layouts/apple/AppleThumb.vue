@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
   <div ref="originRef" class="app-no-drag relative z-10 h-0 w-0">
     <!-- 静态命中区：100×100 包着按钮本体，光标压在方块上时事件不漏出区域 -->
     <div
-      class="apple-thumb-region"
+      class="apple-thumb-region app-no-drag"
       @mouseenter="onRegionEnter"
       @mousemove="trackCursor"
       @mouseleave="onRegionLeave"

@@ -42,8 +42,8 @@ const toggleQueue = (): void => {
   <div class="absolute top-14 inset-x-0 bottom-16">
     <!-- 左侧封面与控制 -->
     <div
-      class="absolute inset-y-0 left-0 w-[45%] flex items-center justify-center transition-transform duration-500 ease-[cubic-bezier(0.5,0,0.5,1)]"
-      :style="{ transform: infoCentered ? 'translateX(calc(50vw - 50%))' : undefined }"
+      class="absolute inset-y-0 w-[45%] z-20 flex items-center justify-center transition-[left] duration-500 ease-[cubic-bezier(0.5,0,0.5,1)]"
+      :style="{ left: infoCentered ? 'calc(50% - 22.5%)' : '0%' }"
     >
       <div
         class="w-[min(50vh,38vw)] flex flex-col items-center gap-[4vh]"
